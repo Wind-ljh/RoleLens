@@ -1,0 +1,135 @@
+{
+  "schema_version": "1.1.0",
+  "description": "外置化岗位分类与技能词典配置。底层引擎按通用词条加载，可通过替换或扩展本文件支持全校任意专业。",
+  "default_profile": "cs_ai_seed",
+  "categories": [
+    {
+      "code": "software_engineering",
+      "label": "软件研发工程",
+      "domain": "computer_science",
+      "keywords": ["后端开发", "前端开发", "全栈开发", "客户端开发", "软件工程师", "研发实习生"]
+    },
+    {
+      "code": "ai_algorithm",
+      "label": "人工智能与算法",
+      "domain": "artificial_intelligence",
+      "keywords": ["算法工程师", "大模型", "LLM", "机器学习", "深度学习", "NLP", "计算机视觉", "AIGC"]
+    },
+    {
+      "code": "data_infra",
+      "label": "数据工程与基础架构",
+      "domain": "computer_science",
+      "keywords": ["数据开发", "大数据", "数据库", "云原生", "SRE", "测试开发", "DevOps", "AI Infra"]
+    },
+    {
+      "code": "general_campus",
+      "label": "综合校招与管培岗位",
+      "domain": "general",
+      "keywords": ["管培生", "校招", "应届生", "实习生", "储备干部", "教师", "科研助理"]
+    }
+  ],
+  "skills": [
+    {
+      "canonical": "Python",
+      "aliases": ["python", "Python3", "python3"],
+      "domain": "computer_science",
+      "protect_in_tokenizer": true
+    },
+    {
+      "canonical": "C++",
+      "aliases": ["c++", "CPP", "C/C++"],
+      "domain": "computer_science",
+      "protect_in_tokenizer": true
+    },
+    {
+      "canonical": "C#",
+      "aliases": ["c#", "CSharp"],
+      "domain": "computer_science",
+      "protect_in_tokenizer": true
+    },
+    {
+      "canonical": ".NET",
+      "aliases": [".net", "ASP.NET", "DotNet"],
+      "domain": "computer_science",
+      "protect_in_tokenizer": true
+    },
+    {
+      "canonical": "Node.js",
+      "aliases": ["node.js", "NodeJS", "nodejs"],
+      "domain": "computer_science",
+      "protect_in_tokenizer": true
+    },
+    {
+      "canonical": "Java",
+      "aliases": ["java", "JDK", "JVM"],
+      "domain": "computer_science",
+      "protect_in_tokenizer": true
+    },
+    {
+      "canonical": "Go",
+      "aliases": ["Golang", "golang"],
+      "domain": "computer_science",
+      "protect_in_tokenizer": true
+    },
+    {
+      "canonical": "TypeScript",
+      "aliases": ["TS", "typescript"],
+      "domain": "computer_science",
+      "protect_in_tokenizer": true
+    },
+    {
+      "canonical": "React",
+      "aliases": ["React.js", "ReactJS"],
+      "domain": "computer_science",
+      "protect_in_tokenizer": true
+    },
+    {
+      "canonical": "FastAPI",
+      "aliases": ["fastapi"],
+      "domain": "computer_science",
+      "protect_in_tokenizer": true
+    },
+    {
+      "canonical": "PostgreSQL",
+      "aliases": ["Postgres", "pgvector", "pgsql"],
+      "domain": "computer_science",
+      "protect_in_tokenizer": true
+    },
+    {
+      "canonical": "Docker",
+      "aliases": ["docker", "Docker Compose", "Kubernetes", "K8s"],
+      "domain": "computer_science",
+      "protect_in_tokenizer": true
+    },
+    {
+      "canonical": "PyTorch",
+      "aliases": ["pytorch", "Torch"],
+      "domain": "artificial_intelligence",
+      "protect_in_tokenizer": true
+    },
+    {
+      "canonical": "BGE-M3",
+      "aliases": ["BAAI/bge-m3", "bge-m3"],
+      "domain": "artificial_intelligence",
+      "protect_in_tokenizer": true
+    },
+    {
+      "canonical": "LangGraph",
+      "aliases": ["langgraph", "LangChain"],
+      "domain": "artificial_intelligence",
+      "protect_in_tokenizer": true
+    },
+    {
+      "canonical": "LLM",
+      "aliases": ["大语言模型", "大模型", "Large Language Model", "RAG", "Agent"],
+      "domain": "artificial_intelligence",
+      "protect_in_tokenizer": true
+    },
+    {
+      "canonical": "SQL",
+      "aliases": ["MySQL", "SQLite"],
+      "domain": "computer_science",
+      "protect_in_tokenizer": true
+    }
+  ]
+}

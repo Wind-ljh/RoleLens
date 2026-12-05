@@ -1,0 +1,36 @@
+# Python & Virtual Environments
+.venv/
+venv/
+ENV/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Raw Scraped Samples & Local Runtime Data
+data/raw_samples/*
+!data/raw_samples/.gitkeep
+data/uploads/
+data/indexes/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+node_modules/
+*.tsbuildinfo
+
+# Logs & OS Artifacts
+*.log
+logs/
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
