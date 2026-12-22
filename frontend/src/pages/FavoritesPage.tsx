@@ -63,7 +63,7 @@ export function FavoritesPage({
   };
 
   return (
-    <div className="flex flex-col min-h-screen">
+    <div className="flex flex-col min-h-[100dvh]">
       <header className="sticky top-0 z-20 bg-white/95 backdrop-blur-sm border-b border-[#E5E7EB] px-7 py-4 flex items-center justify-between">
         <div className="flex flex-col gap-0.5">
           <h1 className="text-base font-bold text-slate-900">我的收藏与投递</h1>

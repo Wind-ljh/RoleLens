@@ -440,3 +440,81 @@ def test_two_layer_cache_pagination_invalidation_and_guest_skip(
     assert r_after_job.json()["cache_hit"] is False
     assert emb.query_calls == 2  # Query vector cache STILL hit!
     assert rr.calls == 3  # Result cache invalidated & reranked!
+
+
+def test_reranker_candidate_limit_and_text_resume_upload(
+    qwen3_env: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.app.core.config import get_settings
+
+    client: TestClient = qwen3_env["client"]
+    SessionLocal = qwen3_env["SessionLocal"]
+    rr: _CountingReranker = qwen3_env["reranker"]
+
+    # Override limit to 4 and ensure Reranker receives strictly <= 4 docs
+    monkeypatch.setenv("RERANKER_CANDIDATE_LIMIT", "4")
+    get_settings.cache_clear()
+    try:
+        with SessionLocal() as s:
+            user = UserProfile(
+                username="mobile_text_user",
+                education_level="本科",
+                graduation_cohort="2027届",
+                target_categories=["tech_rd"],
+                target_cities=["重庆"],
+            )
+            s.add(user)
+            s.flush()
+            for idx in range(10):
+                s.add(
+                    Job(
+                        title=f"全栈研发工程师 {idx + 1}",
+                        company_name=f"示例公司 {idx + 1}",
+                        city="重庆",
+                        category="tech_rd",
+                        source_type="single_job",
+                        extraction_status="extracted",
+                        description_clean="熟悉 Python FastAPI React PostgreSQL Docker。",
+                        is_active=True,
+                        updated_at=datetime.now(timezone.utc),
+                    )
+                )
+            s.commit()
+            user_id = str(user.id)
+
+        headers = {"X-User-Id": user_id}
+        r_up = client.post(
+            "/api/resumes/upload-text",
+            json={
+                "text": (
+                    "姓名：张三 | 13800138000 | zhangsan@example.com\n"
+                    "教育背景\n西南大学 计算机科学与技术 本科 2027届\n"
+                    "专业技能\n熟练掌握 Python、FastAPI、PostgreSQL、React 与 Docker。"
+                ),
+                "version_label": "手机端粘贴版",
+            },
+            headers=headers,
+        )
+        assert r_up.status_code == 200
+        up_data = r_up.json()
+        assert up_data["is_active"] is True
+        assert up_data["file_type"] == "txt"
+        assert up_data["version_label"] == "手机端粘贴版"
+        # PII scrubbed from stored chunks
+        joined = "\n".join(c["text"] for c in up_data["resume_chunks"])
+        assert "13800138000" not in joined
+        assert "zhangsan@example.com" not in joined
+
+        r_rec = client.post(
+            "/api/recommendations",
+            json={"resume_id": up_data["id"], "top_k": 10, "offset": 0},
+            headers=headers,
+        )
+        assert r_rec.status_code == 200
+        assert r_rec.json()["reranker_used"] is True
+        assert len(rr.last_docs) == 4
+        # Full Top-10 still returned via RRF tail fusion
+        assert len(r_rec.json()["primary_items"]) == 10
+    finally:
+        get_settings.cache_clear()

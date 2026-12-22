@@ -30,3 +30,19 @@ class SourceWaterlineResponse(BaseModel):
     sources: list[SourceWaterlineItem]
     categories: list[CategoryWaterlineItem] = Field(default_factory=list)
     generated_at: datetime
+
+
+class CreditsPolicyRule(BaseModel):
+    key: str
+    label: str
+    cost_credits: int
+    unit: str
+    free_daily_trial_eligible: bool = False
+
+
+class CreditsPolicyResponse(BaseModel):
+    initial_credits: int
+    free_daily_advanced_quota: int
+    feedback_reward_credits: int = 5
+    interview_reward_credits: int
+    rules: list[CreditsPolicyRule] = Field(default_factory=list)

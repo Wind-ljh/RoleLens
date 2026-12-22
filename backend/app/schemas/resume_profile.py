@@ -58,6 +58,15 @@ class ResumePatchRequest(BaseModel):
     parsed_profile: dict[str, Any] | None = None
 
 
+class ResumeTextUploadRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(..., min_length=20, max_length=50_000)
+    version_label: str | None = Field(default=None, max_length=120)
+    major: str | None = Field(default=None, max_length=120)
+    graduation_cohort: str | None = Field(default=None, max_length=64)
+
+
 class ResumeDeleteResponse(BaseModel):
     resume_id: str
     db_deleted: bool

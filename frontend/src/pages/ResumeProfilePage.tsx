@@ -5,6 +5,7 @@ import {
   Briefcase,
   Check,
   Compass,
+  FileText,
   GraduationCap,
   Pencil,
   Plus,
@@ -150,6 +151,10 @@ export function ResumeProfilePage({
   const [detail, setDetail] = useState<ResumeDetail | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [pasteBoxOpen, setPasteBoxOpen] = useState(false);
+  const [pasteText, setPasteText] = useState("");
+  const [pasteLabel, setPasteLabel] = useState("");
+  const [submittingPaste, setSubmittingPaste] = useState(false);
 
   // Rename state
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -509,9 +514,9 @@ export function ResumeProfilePage({
     Math.max(0, freeDailyBasicLimit - (profile?.daily_llm_calls ?? 0));
 
   return (
-    <div className="flex flex-col min-h-screen lg:h-screen lg:overflow-hidden">
+    <div className="flex flex-col min-h-[100dvh] lg:h-[100dvh] lg:overflow-hidden">
       {/* Header */}
-      <header className="sticky top-0 z-20 bg-white/95 backdrop-blur-sm border-b border-[#E5E7EB] px-7 py-4 flex flex-wrap items-center justify-between gap-3 shrink-0">
+      <header className="sticky top-14 md:top-0 z-20 bg-white/95 backdrop-blur-sm border-b border-[#E5E7EB] px-4 sm:px-7 py-3.5 sm:py-4 flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div className="flex flex-col gap-0.5">
           <h1 className="text-base font-bold tracking-tight text-slate-900">
             多版本简历管理与长期求职画像
@@ -521,7 +526,7 @@ export function ResumeProfilePage({
           </span>
         </div>
 
-        <div>
+        <div className="flex flex-wrap items-center gap-2">
           <input
             ref={fileInputRef}
             type="file"
@@ -529,6 +534,15 @@ export function ResumeProfilePage({
             className="hidden"
             onChange={(e) => void handleUploadFile(e.target.files?.[0] ?? null)}
           />
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setPasteBoxOpen((v) => !v)}
+            className="h-9 px-3.5"
+          >
+            <FileText className="h-3.5 w-3.5" />
+            <span>粘贴文本</span>
+          </Button>
           <Button
             size="sm"
             disabled={uploading}
@@ -541,7 +555,109 @@ export function ResumeProfilePage({
         </div>
       </header>
 
-      <div className="flex-1 min-h-0 p-6 lg:overflow-hidden max-w-[1320px] w-full mx-auto">
+      <div className="flex-1 min-h-0 px-4 py-4 sm:p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] lg:overflow-hidden max-w-[1320px] w-full mx-auto">
+        {/* Mobile WebView hint + optional pasted text creator */}
+        <div className="md:hidden mb-4 p-3 rounded-xl bg-amber-50/85 border border-amber-200/80 flex items-center justify-between gap-2.5 text-[11px] text-amber-900">
+          <span className="leading-snug">
+            手机内置浏览器不便选文件？点击上方「粘贴文本」快速体验，或复制链接至电脑端上传 PDF。
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              void navigator.clipboard
+                ?.writeText(window.location.href)
+                .then(() =>
+                  toast({
+                    title: "已复制当前页面链接",
+                    description: "粘贴到电脑浏览器打开即可上传 PDF 简历。",
+                    variant: "success",
+                  }),
+                )
+                .catch(() =>
+                  toast({
+                    title: "请手动复制浏览器地址栏链接",
+                    variant: "warning",
+                  }),
+                );
+            }}
+            className="px-2.5 py-1.5 rounded-lg bg-white border border-amber-200 text-amber-900 font-semibold whitespace-nowrap shrink-0"
+          >
+            复制链接
+          </button>
+        </div>
+
+        {pasteBoxOpen && (
+          <div className="mb-4 rounded-2xl border border-emerald-200 bg-white p-4 flex flex-col gap-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-900">
+                粘贴简历文本创建新版本（自动本地脱敏）
+              </span>
+              <button
+                type="button"
+                onClick={() => setPasteBoxOpen(false)}
+                className="text-xs text-slate-400 hover:text-slate-700"
+              >
+                收起
+              </button>
+            </div>
+            <Input
+              value={pasteLabel}
+              onChange={(e) => setPasteLabel(e.target.value)}
+              placeholder="版本名称（可选，如：手机粘贴版）"
+              className="text-base md:text-xs"
+            />
+            <textarea
+              value={pasteText}
+              onChange={(e) => setPasteText(e.target.value)}
+              rows={5}
+              placeholder="粘贴教育背景、专业技能、实习或项目经历（至少 20 字）…"
+              className="w-full rounded-xl border border-[#E5E7EB] bg-[#F7F8FA] px-3 py-2 text-base md:text-xs text-slate-900 leading-relaxed focus:outline-none focus:ring-2 focus:ring-mint-500/40"
+            />
+            <div className="flex items-center justify-end gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setPasteBoxOpen(false)}
+              >
+                取消
+              </Button>
+              <Button
+                size="sm"
+                disabled={submittingPaste || pasteText.trim().length < 20}
+                onClick={async () => {
+                  setSubmittingPaste(true);
+                  try {
+                    const created = await api.uploadResumeText({
+                      text: pasteText.trim(),
+                      version_label: pasteLabel.trim() || "粘贴文本简历",
+                    });
+                    setPasteText("");
+                    setPasteLabel("");
+                    setPasteBoxOpen(false);
+                    await onRefreshResumes();
+                    await onSelectResume(created.id);
+                    onMatchingDataChanged?.();
+                    toast({
+                      title: "已创建并激活新简历版本",
+                      description: created.version_label ?? created.file_name,
+                      variant: "success",
+                    });
+                  } catch (err) {
+                    toast({
+                      title: "创建失败",
+                      description: err instanceof Error ? err.message : "请稍后重试",
+                      variant: "error",
+                    });
+                  } finally {
+                    setSubmittingPaste(false);
+                  }
+                }}
+              >
+                {submittingPaste ? "解析中…" : "解析并设为激活版本"}
+              </Button>
+            </div>
+          </div>
+        )}
         <div className="flex flex-col lg:grid lg:grid-cols-[minmax(0,1fr)_388px] lg:h-full lg:min-h-0 gap-5 items-start">
           {/* Left/Middle column: independent scroll on desktop */}
           <div className="w-full lg:h-full lg:min-h-0 lg:overflow-y-auto lg:pr-1.5 flex flex-col gap-5 min-w-0">
@@ -1068,7 +1184,7 @@ export function ResumeProfilePage({
                   <select
                     value={educationLevel}
                     onChange={(e) => setEducationLevel(e.target.value)}
-                    className="h-9 px-3 rounded-lg border border-hairline bg-[#F7F8FA] font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-mint-500/40"
+                    className="h-10 md:h-9 px-3 rounded-lg border border-hairline bg-[#F7F8FA] text-base md:text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-mint-500/40"
                   >
                     {EDU_OPTIONS.map((edu) => (
                       <option key={edu} value={edu}>
@@ -1082,7 +1198,7 @@ export function ResumeProfilePage({
                   <select
                     value={graduationCohort}
                     onChange={(e) => setGraduationCohort(e.target.value)}
-                    className="h-9 px-3 rounded-lg border border-hairline bg-[#F7F8FA] font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-mint-500/40"
+                    className="h-10 md:h-9 px-3 rounded-lg border border-hairline bg-[#F7F8FA] text-base md:text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-mint-500/40"
                   >
                     {COHORT_OPTIONS.map((c) => (
                       <option key={c} value={c}>

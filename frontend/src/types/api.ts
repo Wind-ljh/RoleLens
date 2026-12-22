@@ -126,6 +126,14 @@ export interface ResumePatchRequest {
   parsed_profile?: Record<string, unknown> | null;
 }
 
+/** 手机端/粘贴文本创建简历请求（POST /api/resumes/upload-text） */
+export interface ResumeTextUploadRequest {
+  text: string;
+  version_label?: string | null;
+  major?: string | null;
+  graduation_cohort?: string | null;
+}
+
 /** 简历原子删除响应（DELETE /api/resumes/{resume_id}） */
 export interface ResumeDeleteResponse {
   resume_id: string;
@@ -581,6 +589,7 @@ export interface CopilotDoneEvent {
 
 export interface CopilotErrorEvent {
   code: string;
+  error_code?: string;
   status: number;
   message: string;
   reason?: string;
@@ -910,4 +919,118 @@ export interface AdminInterviewListResponse {
 
 export interface AdminInterviewReviewResponse extends AdminInterviewItem {
   submitter_credits: number;
+}
+
+/* ==================== 统一公开点数策略类型契约 ==================== */
+
+export interface CreditsPolicyRule {
+  key: string;
+  label: string;
+  cost_credits: number;
+  unit: string;
+  free_daily_trial_eligible: boolean;
+}
+
+export interface CreditsPolicyResponse {
+  initial_credits: number;
+  free_daily_advanced_quota: number;
+  feedback_reward_credits: number;
+  interview_reward_credits: number;
+  rules: CreditsPolicyRule[];
+}
+
+/* ==================== 管理员站内运营数据看板类型契约 ==================== */
+
+export type AnalyticsRangeDays = 7 | 14 | 30;
+export type AIFeatureKey =
+  | "resume_parse"
+  | "job_match"
+  | "copilot_chat"
+  | "mock_interview";
+
+export interface PageViewTrackRequest {
+  visitor_id: string;
+  path: string;
+}
+
+export interface AnalyticsKpiSummary {
+  today_pv: number;
+  yesterday_pv: number;
+  today_uv: number;
+  yesterday_uv: number;
+  total_users: number;
+  today_new_users: number;
+  active_users_7d: number;
+  today_ai_calls: number;
+  ai_calls_7d: number;
+  period_ai_calls: number;
+  active_jobs_count: number;
+  enabled_sources_count: number;
+}
+
+export interface DailyTrafficPoint {
+  date: string;
+  pv: number;
+  uv: number;
+}
+
+export interface DailyAIBreakdown {
+  resume_parse: number;
+  job_match: number;
+  copilot_chat: number;
+  mock_interview: number;
+}
+
+export interface DailyGrowthAndAIPoint {
+  date: string;
+  new_users: number;
+  ai_calls: number;
+  ai_breakdown: DailyAIBreakdown;
+}
+
+export interface TopPageItem {
+  path: string;
+  pv: number;
+  uv: number;
+}
+
+export interface AIFeatureTotalItem {
+  feature: AIFeatureKey;
+  label: string;
+  total_calls: number;
+  success_calls: number;
+  error_calls: number;
+  success_rate: number;
+  avg_latency_ms: number | null;
+}
+
+export interface JobPoolSourceItem {
+  source_platform: string;
+  display_name: string;
+  active_jobs: number;
+}
+
+export interface JobPoolCategoryItem {
+  category: string;
+  label: string;
+  active_jobs: number;
+}
+
+export interface JobPoolSummary {
+  total_active_jobs: number;
+  enabled_sources_count: number;
+  by_source: JobPoolSourceItem[];
+  by_category: JobPoolCategoryItem[];
+}
+
+export interface AdminAnalyticsOverviewResponse {
+  days: number;
+  timezone: string;
+  generated_at: string;
+  kpis: AnalyticsKpiSummary;
+  daily_traffic: DailyTrafficPoint[];
+  daily_growth_and_ai: DailyGrowthAndAIPoint[];
+  top_pages: TopPageItem[];
+  ai_feature_totals: AIFeatureTotalItem[];
+  job_pool_summary: JobPoolSummary;
 }

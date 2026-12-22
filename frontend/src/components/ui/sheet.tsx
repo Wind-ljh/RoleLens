@@ -34,7 +34,7 @@ const sheetVariants = cva(
         bottom: "inset-x-0 bottom-0 border-t",
         left: "inset-y-0 left-0 h-full w-3/4 border-r sm:max-w-md",
         right:
-          "top-3 right-3 bottom-3 h-[calc(100vh-24px)] w-[calc(100vw-24px)] rounded-2xl border border-[#E5E7EB] sm:max-w-[1160px]",
+          "top-0 right-0 bottom-0 sm:top-3 sm:right-3 sm:bottom-3 h-[100dvh] sm:h-[calc(100dvh-24px)] w-full sm:w-[calc(100vw-24px)] rounded-none sm:rounded-2xl border-l sm:border border-[#E5E7EB] sm:max-w-[1160px]",
       },
     },
     defaultVariants: {

@@ -1254,14 +1254,18 @@ class RecommendationService:
         recall_rrf_ms = int((time.perf_counter() - t2) * 1000)
 
         # ------------------------------------------------------------------
-        # Stage 3: Cross-Encoder Reranker on Top-50 COMPACT truncated JD docs
+        # Stage 3: Cross-Encoder Reranker on Top-N COMPACT truncated JD docs
+        # (configurable via RERANKER_CANDIDATE_LIMIT, default 30)
         # ------------------------------------------------------------------
         t3 = time.perf_counter()
-        rerank_pool_size = min(len(ordered_ids), 50)
-        pool_ids = ordered_ids[:rerank_pool_size]
+        reranker_limit = max(1, int(get_settings().reranker_candidate_limit))
+        score_pool_size = min(len(ordered_ids), max(50, reranker_limit))
+        score_pool_ids = ordered_ids[:score_pool_size]
+        rerank_pool_size = min(len(score_pool_ids), reranker_limit)
+        rerank_ids = score_pool_ids[:rerank_pool_size]
         pool_docs = [
             build_compact_reranker_doc(job_by_id[jid])
-            for jid in pool_ids
+            for jid in rerank_ids
         ]
 
         rerank_outcome = await self.safe_reranker.rerank_or_fallback(
@@ -1271,15 +1275,15 @@ class RecommendationService:
         )
         rerank_ms = int((time.perf_counter() - t3) * 1000)
 
-        rrf_norm = _normalize_scores_to_unit({jid: rrf_map[jid] for jid in pool_ids})
+        rrf_norm = _normalize_scores_to_unit({jid: rrf_map[jid] for jid in score_pool_ids})
         if rerank_outcome.reranker_used and rerank_outcome.scores:
             raw_rerank = {
-                pool_ids[sc.index]: sc.relevance_score
+                rerank_ids[sc.index]: sc.relevance_score
                 for sc in rerank_outcome.scores
-                if 0 <= sc.index < len(pool_ids)
+                if 0 <= sc.index < len(rerank_ids)
             }
             semantic_norm = _normalize_rerank_scores(raw_rerank)
-            for jid in pool_ids:
+            for jid in score_pool_ids:
                 semantic_norm.setdefault(jid, rrf_norm.get(jid, 0.0))
         else:
             semantic_norm = rrf_norm
@@ -1293,7 +1297,7 @@ class RecommendationService:
         gated_out_items: list[RecommendationItem] = []
         tiebreak_map: dict[str, float] = {}
 
-        for jid in pool_ids:
+        for jid in score_pool_ids:
             job = job_by_id[jid]
             breakdown, matched_sk, miss_req, miss_pref = compute_job_match_breakdown(
                 job=job,

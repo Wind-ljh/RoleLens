@@ -10,11 +10,14 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.app.core.config import Settings, get_settings
 from backend.app.core.database import get_db_session
 from backend.app.models.job import Job, JobSource, JobSourceLink, SourceCheckpoint
 from backend.app.models.skill import JobSkill
 from backend.app.schemas.meta import (
     CategoryWaterlineItem,
+    CreditsPolicyResponse,
+    CreditsPolicyRule,
     SourceWaterlineItem,
     SourceWaterlineResponse,
 )
@@ -166,4 +169,57 @@ async def get_source_waterline(
         sources=sources,
         categories=categories,
         generated_at=datetime.now(timezone.utc),
+    )
+
+
+@router.get("/credits-policy", response_model=CreditsPolicyResponse)
+async def get_credits_policy(
+    settings: Settings = Depends(get_settings),
+) -> CreditsPolicyResponse:
+    """Public single-source-of-truth credits & pricing policy for registration and dialogs."""
+    return CreditsPolicyResponse(
+        initial_credits=int(settings.initial_user_credits),
+        free_daily_advanced_quota=max(0, int(settings.free_daily_advanced_quota)),
+        feedback_reward_credits=5,
+        interview_reward_credits=int(settings.interview_question_reward_credits),
+        rules=[
+            CreditsPolicyRule(
+                key="browse_recommend_highlight",
+                label="岗位浏览、智能推荐排序与匹配亮点高亮",
+                cost_credits=0,
+                unit="免费",
+            ),
+            CreditsPolicyRule(
+                key="copilot_qa",
+                label="AI 副驾驶问答 / 对话搜岗 / 短板建议",
+                cost_credits=1,
+                unit="1 点/次",
+            ),
+            CreditsPolicyRule(
+                key="job_diagnose",
+                label="单岗深度诊断 / STAR 答题框架",
+                cost_credits=1,
+                unit="1 点/次",
+            ),
+            CreditsPolicyRule(
+                key="mock_interview",
+                label="模拟面试追问（整场 3 轮）",
+                cost_credits=1,
+                unit="1 点/场",
+            ),
+            CreditsPolicyRule(
+                key="cover_letter",
+                label="HR 自荐邮件生成",
+                cost_credits=1,
+                unit="1 点/次",
+                free_daily_trial_eligible=True,
+            ),
+            CreditsPolicyRule(
+                key="tailor_resume_sprint",
+                label="定向简历改写 / 面试突击包",
+                cost_credits=2,
+                unit="2 点/次",
+                free_daily_trial_eligible=True,
+            ),
+        ],
     )

@@ -81,7 +81,7 @@ export function RecommendedJobCard({
       initial="hidden"
       animate="visible"
       exit="exit"
-      className="group bg-white rounded-2xl border border-[#E5E7EB] p-5 flex flex-col md:flex-row items-stretch justify-between gap-5 transition-all duration-200 hover:-translate-y-0.5 hover:border-emerald-300/80 hover:shadow-[0_6px_24px_rgba(3,26,22,0.05)] overflow-hidden"
+      className="group bg-white rounded-2xl border border-[#E5E7EB] p-4 sm:p-5 flex flex-col md:flex-row items-stretch justify-between gap-4 sm:gap-5 transition-all duration-200 hover:-translate-y-0.5 hover:border-emerald-300/80 hover:shadow-[0_6px_24px_rgba(3,26,22,0.05)] overflow-hidden"
     >
       {/* Left main job details */}
       <div className="flex-1 flex flex-col justify-between gap-3.5 min-w-0">
@@ -124,11 +124,11 @@ export function RecommendedJobCard({
                 ))}
               </div>
 
-              <h2 className="text-[15px] font-bold text-slate-900 group-hover:text-ink-800 transition-colors line-clamp-1">
+              <h2 className="text-[15px] font-bold text-slate-900 group-hover:text-ink-800 transition-colors line-clamp-2 sm:line-clamp-1">
                 {item.title}
               </h2>
 
-              <div className="flex items-center gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs min-w-0">
                 {item.company_name ? (
                   <button
                     type="button"
@@ -205,15 +205,15 @@ export function RecommendedJobCard({
               ))}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0 w-full sm:w-auto">
             <button
               type="button"
               title="不匹配"
               aria-label="标记为不匹配"
               onClick={() => onDismiss(item)}
-              className="w-8 h-8 rounded-full border border-hairline bg-white text-slate-500 hover:bg-slate-50 hover:text-rose-600 hover:border-rose-200 flex items-center justify-center transition-all active:scale-[0.94]"
+              className="w-11 h-11 sm:w-8 sm:h-8 rounded-full border border-hairline bg-white text-slate-500 hover:bg-slate-50 hover:text-rose-600 hover:border-rose-200 flex items-center justify-center transition-all active:scale-[0.94] shrink-0"
             >
-              <Ban className="h-3.5 w-3.5" />
+              <Ban className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
             </button>
 
             <motion.button
@@ -225,31 +225,31 @@ export function RecommendedJobCard({
               transition={{ duration: 0.28 }}
               onClick={() => onToggleSave(item)}
               className={cn(
-                "w-8 h-8 rounded-full border flex items-center justify-center transition-colors",
+                "w-11 h-11 sm:w-8 sm:h-8 rounded-full border flex items-center justify-center transition-colors shrink-0",
                 isSaved
                   ? "border-rose-200 bg-rose-50 text-rose-500"
                   : "border-hairline bg-white text-slate-500 hover:bg-slate-50 hover:text-rose-500",
               )}
             >
-              <Heart className={cn("h-3.5 w-3.5", isSaved && "fill-current")} />
+              <Heart className={cn("h-4 w-4 sm:h-3.5 sm:w-3.5", isSaved && "fill-current")} />
             </motion.button>
 
             <button
               type="button"
               onClick={() => onAskCopilot(item)}
-              className="h-8 px-3 rounded-full border border-hairline bg-[#F9FAFB] hover:bg-mint-50 hover:border-emerald-200 text-xs font-medium text-slate-800 inline-flex items-center gap-1.5 transition-all active:scale-[0.98]"
+              className="h-11 sm:h-8 px-3.5 sm:px-3 flex-1 sm:flex-initial justify-center rounded-full border border-hairline bg-[#F9FAFB] hover:bg-mint-50 hover:border-emerald-200 text-xs font-medium text-slate-800 inline-flex items-center gap-1.5 transition-all active:scale-[0.98] whitespace-nowrap"
             >
-              <Sparkles className="h-3.5 w-3.5 text-emerald-600" />
+              <Sparkles className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
               <span>问 AI 副驾驶</span>
             </button>
 
             <button
               type="button"
               onClick={() => onOpenEvidence(item.job_id, true)}
-              className="h-8 px-4 rounded-full bg-mint-500 hover:bg-mint-600 text-ink-900 text-xs font-semibold inline-flex items-center gap-1 transition-all active:scale-[0.98]"
+              className="h-11 sm:h-8 px-4 flex-1 sm:flex-initial justify-center rounded-full bg-mint-500 hover:bg-mint-600 text-ink-900 text-xs font-semibold inline-flex items-center gap-1 transition-all active:scale-[0.98] whitespace-nowrap"
             >
               <span>去投递</span>
-              <ExternalLink className="h-3 w-3" />
+              <ExternalLink className="h-3 w-3 shrink-0" />
             </button>
           </div>
         </div>
@@ -297,7 +297,7 @@ export function PublicJobCard({
       animate="visible"
       exit="exit"
       onClick={() => onOpenDetail(item.id, false)}
-      className="group bg-white rounded-2xl border border-[#E5E7EB] p-5 flex items-center justify-between gap-4 cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:border-emerald-300/80 hover:shadow-[0_6px_24px_rgba(3,26,22,0.04)]"
+      className="group bg-white rounded-2xl border border-[#E5E7EB] p-4 sm:p-5 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3.5 sm:gap-4 cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:border-emerald-300/80 hover:shadow-[0_6px_24px_rgba(3,26,22,0.04)] overflow-hidden"
     >
       <div className="flex items-start gap-4 min-w-0 flex-1">
         <CompanyAvatar name={item.company_name ?? item.title} size="md" />
@@ -323,10 +323,10 @@ export function PublicJobCard({
               </span>
             ))}
           </div>
-          <h2 className="text-[15px] font-semibold text-slate-900 group-hover:text-ink-800 truncate">
+          <h2 className="text-[15px] font-semibold text-slate-900 group-hover:text-ink-800 line-clamp-2 sm:truncate">
             {item.title}
           </h2>
-          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500">
             {item.company_name ? (
               <button
                 type="button"
@@ -354,7 +354,7 @@ export function PublicJobCard({
       </div>
 
       <div
-        className="flex items-center gap-2 shrink-0"
+        className="flex items-center gap-2 shrink-0 w-full sm:w-auto pt-2 sm:pt-0 border-t sm:border-t-0 border-hairline/70"
         onClick={(e) => e.stopPropagation()}
       >
         <button
@@ -362,9 +362,9 @@ export function PublicJobCard({
           title="不匹配，屏蔽该岗位"
           aria-label="不匹配，屏蔽该岗位"
           onClick={() => onDismiss(item)}
-          className="w-8 h-8 rounded-full border border-hairline bg-white hover:bg-slate-50 text-slate-400 hover:text-slate-700 flex items-center justify-center transition-colors active:scale-95"
+          className="w-11 h-11 sm:w-8 sm:h-8 rounded-full border border-hairline bg-white hover:bg-slate-50 text-slate-400 hover:text-slate-700 flex items-center justify-center transition-colors active:scale-95 shrink-0"
         >
-          <Ban className="h-3.5 w-3.5" />
+          <Ban className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
         </button>
 
         <motion.button
@@ -374,19 +374,19 @@ export function PublicJobCard({
           whileTap={{ scale: 0.85 }}
           onClick={() => onToggleSave(item)}
           className={cn(
-            "w-8 h-8 rounded-full border flex items-center justify-center transition-colors",
+            "w-11 h-11 sm:w-8 sm:h-8 rounded-full border flex items-center justify-center transition-colors shrink-0",
             isSaved
               ? "border-rose-200 bg-rose-50 text-rose-500"
               : "border-hairline bg-white text-slate-500 hover:bg-slate-50 hover:text-rose-500",
           )}
         >
-          <Heart className={cn("h-3.5 w-3.5", isSaved && "fill-current")} />
+          <Heart className={cn("h-4 w-4 sm:h-3.5 sm:w-3.5", isSaved && "fill-current")} />
         </motion.button>
 
         <button
           type="button"
           onClick={() => onOpenDetail(item.id, true)}
-          className="h-8 px-4 rounded-full bg-mint-50 hover:bg-mint-500 text-ink-800 hover:text-ink-900 text-xs font-semibold transition-colors active:scale-[0.98]"
+          className="h-11 sm:h-8 px-4 flex-1 sm:flex-initial justify-center rounded-full bg-mint-50 hover:bg-mint-500 text-ink-800 hover:text-ink-900 text-xs font-semibold transition-colors active:scale-[0.98] whitespace-nowrap"
         >
           查看详情
         </button>

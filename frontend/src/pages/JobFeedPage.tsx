@@ -9,6 +9,7 @@ import {
   Info,
   Plus,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Upload,
   X,
@@ -73,6 +74,12 @@ const FALLBACK_CATEGORY_OPTIONS: ReadonlyArray<{ value: string; label: string }>
   { value: "general_management", label: "综合管培与公共服务" },
 ];
 
+const RERANK_STAGE_MESSAGES: readonly string[] = [
+  "正在结合你的简历做深度语义精排，首次匹配约需 3～5 秒，后续翻页将秒级响应…",
+  "正在逐条核对学历、届别与核心技能原文依据…",
+  "正在整理最优匹配排序与亮点，马上呈现…",
+];
+
 function formatRelativeSync(iso: string | null): string {
   if (!iso) return "尚未同步";
   const d = new Date(iso);
@@ -105,6 +112,7 @@ export interface JobFeedPageProps {
   }) => void;
   onWaterlineLoaded?: (totalActiveJobs: number) => void;
   onFavoritesChanged?: (count: number) => void;
+  onOpenCreditsInfo?: () => void;
   externalFilterCommand?: { patch: SearchContextPatch; seq: number } | null;
   matchingVersion?: number;
   lastLoadedMatchingVersionRef?: MutableRefObject<number>;
@@ -121,6 +129,7 @@ export function JobFeedPage({
   onAskCopilot,
   onWaterlineLoaded,
   onFavoritesChanged,
+  onOpenCreditsInfo,
   externalFilterCommand,
   matchingVersion = 0,
   lastLoadedMatchingVersionRef,
@@ -196,6 +205,10 @@ export function JobFeedPage({
     }
     setPage(1);
   }, [externalFilterCommand]);
+
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+  const [rerankHintStep, setRerankHintStep] = useState(0);
+
   // Debounce search input
   useEffect(() => {
     const t = window.setTimeout(() => {
@@ -457,13 +470,33 @@ export function JobFeedPage({
   };
 
   const totalPages = Math.max(1, Math.ceil(publicTotal / 15));
+  const activeFilterCount =
+    (mode === "recommended" && city.trim() ? 1 : 0) +
+    (category !== "all" ? 1 : 0) +
+    (sourcePlatform !== "all" ? 1 : 0) +
+    (publishedWindow !== "all" ? 1 : 0);
+
+  // Progressive status hint during cold-start semantic reranking
+  useEffect(() => {
+    if (mode !== "recommended" || !(loading || switchingResume)) {
+      setRerankHintStep(0);
+      return;
+    }
+    setRerankHintStep(0);
+    const t1 = window.setTimeout(() => setRerankHintStep(1), 1800);
+    const t2 = window.setTimeout(() => setRerankHintStep(2), 4000);
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+    };
+  }, [mode, loading, switchingResume]);
 
   return (
-    <div className="flex flex-col min-h-screen">
+    <div className="flex flex-col min-h-[100dvh]">
       {/* Top sticky header bar */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-sm border-b border-[#E5E7EB] px-6 py-3.5 flex flex-wrap items-center justify-between gap-3">
+      <header className="sticky top-14 md:top-0 z-30 bg-white/95 backdrop-blur-sm border-b border-[#E5E7EB] px-4 sm:px-6 py-3 sm:py-3.5 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
         <div className="flex flex-wrap items-center gap-3 min-w-0">
-          <h1 className="text-base font-semibold text-slate-900">
+          <h1 className="text-[15px] sm:text-base font-semibold text-slate-900">
             {mode === "recommended" ? "个性化推荐岗位" : "全部公开岗位"}
           </h1>
           {waterline && (
@@ -517,7 +550,7 @@ export function JobFeedPage({
                   )}
                 />
                 <FileText className="h-3.5 w-3.5 text-slate-500" />
-                <span className="max-w-[140px] truncate">
+                <span className="max-w-[96px] sm:max-w-[140px] truncate">
                   {activeResume
                     ? activeResume.version_label || activeResume.file_name
                     : "尚未上传简历"}
@@ -573,6 +606,21 @@ export function JobFeedPage({
             </DropdownMenuContent>
           </DropdownMenu>
 
+          {onOpenCreditsInfo && (
+            <button
+              type="button"
+              onClick={onOpenCreditsInfo}
+              title="点击查看点数说明与消耗规则"
+              className="hidden sm:inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#E6FFF5] hover:bg-emerald-100/80 border border-emerald-200/80 text-xs font-semibold text-[#063D32] transition-colors active:scale-[0.98]"
+            >
+              <span>
+                {profile?.role === "admin" || profile?.is_unlimited
+                  ? "管理员 · 无限额度"
+                  : `剩余 ${profile?.credits ?? 10} 点`}
+              </span>
+            </button>
+          )}
+
           {profile?.graduation_cohort && (
             <span className="hidden sm:inline-flex px-3 py-1.5 rounded-full bg-[#F7F8FA] border border-[#E5E7EB] text-xs text-slate-700 font-medium">
               {profile.graduation_cohort} 届
@@ -582,7 +630,7 @@ export function JobFeedPage({
         </div>
       </header>
 
-      <div className="p-6 flex flex-col gap-4 max-w-[1220px] w-full mx-auto">
+      <div className="px-4 py-4 sm:p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] flex flex-col gap-3.5 sm:gap-4 max-w-[1220px] w-full mx-auto">
         {/* Graceful lightweight sorting fallback banner */}
         {mode === "recommended" && recResponse?.reranker_fallback && (
           <motion.div
@@ -603,93 +651,115 @@ export function JobFeedPage({
           </motion.div>
         )}
 
-        {/* Linear hairline filter bar */}
-        <section className="bg-white rounded-xl border border-[#E5E7EB] p-3 flex flex-wrap items-center gap-2.5">
-          <div className="relative flex-1 min-w-[200px]">
-            <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
-            <Input
-              value={keyword}
-              onChange={(e) => setKeyword(e.target.value)}
-              placeholder="搜索岗位标题或关键词…"
-              className="pl-8 bg-[#F7F8FA] text-xs h-9"
-            />
+        {/* Linear hairline filter bar (collapsible on mobile so job cards appear above the fold) */}
+        <section className="bg-white rounded-xl border border-[#E5E7EB] p-2.5 sm:p-3 flex flex-col md:flex-row md:flex-wrap md:items-center gap-2.5">
+          <div className="flex items-center gap-2 w-full md:flex-1 md:min-w-[200px]">
+            <div className="relative flex-1 min-w-0">
+              <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+              <Input
+                value={keyword}
+                onChange={(e) => setKeyword(e.target.value)}
+                placeholder="搜索岗位标题或关键词…"
+                className="pl-8 bg-[#F7F8FA] text-base md:text-xs h-10 md:h-9"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => setMobileFiltersOpen((v) => !v)}
+              className={cn(
+                "inline-flex md:hidden items-center gap-1.5 h-10 px-3 rounded-lg border text-xs font-medium shrink-0 transition-colors",
+                mobileFiltersOpen || activeFilterCount > 0
+                  ? "border-mint-500 bg-mint-50 text-ink-900"
+                  : "border-[#E5E7EB] bg-[#F7F8FA] text-slate-700",
+              )}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span>筛选{activeFilterCount > 0 ? `(${activeFilterCount})` : ""}</span>
+            </button>
           </div>
 
-          {mode === "recommended" && (
-            <Input
-              value={city}
-              onChange={(e) => setCity(e.target.value)}
-              placeholder="城市（如 重庆）"
-              className="w-32 bg-white text-xs h-9"
-            />
-          )}
-
-          <Select
-            value={category}
-            onValueChange={(v) => {
-              setCategory(v);
-              setPage(1);
-            }}
+          <div
+            className={cn(
+              "grid-cols-2 gap-2 md:flex md:flex-wrap md:items-center md:gap-2.5",
+              mobileFiltersOpen ? "grid" : "hidden md:flex",
+            )}
           >
-            <SelectTrigger
-              className={cn(
-                "w-40 h-9",
-                category !== "all" && "border-mint-500 bg-mint-50/60 text-ink-900 font-medium",
-              )}
+            {mode === "recommended" && (
+              <Input
+                value={city}
+                onChange={(e) => setCity(e.target.value)}
+                placeholder="城市（如 重庆）"
+                className="col-span-2 md:col-span-1 w-full md:w-32 bg-white text-base md:text-xs h-10 md:h-9"
+              />
+            )}
+
+            <Select
+              value={category}
+              onValueChange={(v) => {
+                setCategory(v);
+                setPage(1);
+              }}
             >
-              <SelectValue placeholder="专业方向" />
-            </SelectTrigger>
-            <SelectContent>
-              {categoryOptions.map((opt) => (
-                <SelectItem key={opt.value} value={opt.value}>
-                  {opt.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+              <SelectTrigger
+                className={cn(
+                  "w-full md:w-40 h-10 md:h-9",
+                  category !== "all" && "border-mint-500 bg-mint-50/60 text-ink-900 font-medium",
+                )}
+              >
+                <SelectValue placeholder="专业方向" />
+              </SelectTrigger>
+              <SelectContent>
+                {categoryOptions.map((opt) => (
+                  <SelectItem key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
 
-          <Select
-            value={sourcePlatform}
-            onValueChange={(v) => {
-              setSourcePlatform(v);
-              setPage(1);
-            }}
-          >
-            <SelectTrigger className="w-44 h-9">
-              <SelectValue placeholder="来源平台" />
-            </SelectTrigger>
-            <SelectContent>
-              {sourceOptions.map((opt) => (
-                <SelectItem key={opt.value} value={opt.value}>
-                  {opt.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-
-          <Select
-            value={publishedWindow}
-            onValueChange={(v) => {
-              setPublishedWindow(v);
-              setPage(1);
-            }}
-          >
-            <SelectTrigger
-              className={cn(
-                "w-32 h-9 font-medium",
-                publishedWindow !== "all" && "border-mint-500 bg-mint-50/60 text-ink-900",
-              )}
+            <Select
+              value={sourcePlatform}
+              onValueChange={(v) => {
+                setSourcePlatform(v);
+                setPage(1);
+              }}
             >
-              <SelectValue placeholder="发布时间" />
-            </SelectTrigger>
-            <SelectContent>
-              {PUBLISH_WINDOWS.map((opt) => (
-                <SelectItem key={opt.value} value={opt.value}>
-                  {opt.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+              <SelectTrigger className="w-full md:w-44 h-10 md:h-9">
+                <SelectValue placeholder="来源平台" />
+              </SelectTrigger>
+              <SelectContent>
+                {sourceOptions.map((opt) => (
+                  <SelectItem key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            <Select
+              value={publishedWindow}
+              onValueChange={(v) => {
+                setPublishedWindow(v);
+                setPage(1);
+              }}
+            >
+              <SelectTrigger
+                className={cn(
+                  "col-span-2 md:col-span-1 w-full md:w-32 h-10 md:h-9 font-medium",
+                  publishedWindow !== "all" && "border-mint-500 bg-mint-50/60 text-ink-900",
+                )}
+              >
+                <SelectValue placeholder="发布时间" />
+              </SelectTrigger>
+              <SelectContent>
+                {PUBLISH_WINDOWS.map((opt) => (
+                  <SelectItem key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
         </section>
 
         {/* Silence Gate dismissible common skill gap insight capsule */}
@@ -770,9 +840,22 @@ export function JobFeedPage({
           </div>
         )}
 
-        {/* Feed list or shimmer skeletons */}
+        {/* Feed list or shimmer skeletons with progressive cold-start status */}
         {loading || switchingResume ? (
           <div className="flex flex-col gap-4">
+            {mode === "recommended" && (
+              <div className="rounded-xl border border-emerald-200/80 bg-gradient-to-r from-[#E6FFF5] via-[#F0FDFA] to-[#EBF8FF] px-4 py-3 flex items-center gap-3">
+                <span className="h-2.5 w-2.5 rounded-full bg-[#00C383] animate-pulse shrink-0" />
+                <div className="flex flex-col gap-0.5 min-w-0">
+                  <span className="text-xs font-semibold text-[#031A16]">
+                    {RERANK_STAGE_MESSAGES[rerankHintStep]}
+                  </span>
+                  <span className="text-[11px] text-[#063D32]/75">
+                    步骤 {rerankHintStep + 1} / {RERANK_STAGE_MESSAGES.length} · 正在实时对齐你的激活简历与在招岗位池
+                  </span>
+                </div>
+              </div>
+            )}
             <JobCardSkeleton />
             <JobCardSkeleton />
             <JobCardSkeleton />

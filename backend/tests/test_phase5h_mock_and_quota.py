@@ -286,60 +286,83 @@ def test_basic_quota_rollover_to_credits_and_429_when_both_exhausted(
     headers: dict[str, str] = env5h["headers"]
     SessionLocal = env5h["session_factory"]
     uid: uuid.UUID = env5h["user_id"]
+    llm: _MockInterviewLLM = env5h["llm"]
+
+    # 1. Public credits-policy endpoint matches backend defaults
+    policy_res = client.get("/api/meta/credits-policy")
+    assert policy_res.status_code == 200
+    policy = policy_res.json()
+    assert policy["initial_credits"] == 10
+    assert policy["feedback_reward_credits"] == 5
+    rule_keys = {r["key"]: r for r in policy["rules"]}
+    assert rule_keys["browse_recommend_highlight"]["cost_credits"] == 0
+    assert rule_keys["copilot_qa"]["cost_credits"] == 1
+    assert rule_keys["job_diagnose"]["cost_credits"] == 1
+    assert rule_keys["mock_interview"]["cost_credits"] == 1
 
     # Check auth/me & profile expose basic quota fields
     me = client.get("/api/auth/me", headers=headers).json()
     assert me["free_daily_basic_remaining"] == 20
     assert me["free_daily_basic_limit"] == 20
+    assert me["credits"] == 10
 
-    # Set daily free basic quota exhausted (20/20), but user still has 2 credits
+    # Set known balance = 2
     with SessionLocal() as s:
         prof = s.get(UserProfile, uid)
         assert prof is not None
-        prof.daily_llm_calls = 20
+        prof.daily_llm_calls = 0
         prof.credits = 2
         prof.daily_quota_reset_date = shanghai_today()
         s.commit()
 
-    prof_mid = client.get("/api/profile", headers=headers).json()
-    assert prof_mid["free_daily_basic_remaining"] == 0
-    assert prof_mid["free_daily_basic_limit"] == 20
+    # 2. Free browse & recommend endpoints stay strictly 0 credits
+    assert client.get("/api/jobs").status_code == 200
+    assert client.get("/api/profile", headers=headers).json()["credits"] == 2
 
-    # Basic free chat MUST seamlessly roll over to 1 credit (NOT return 429!)
-    r_roll = client.post(
+    # 3. Normal AI Copilot Q&A (`general_qa`) timeout MUST NOT deduct credits!
+    llm.should_timeout = True
+    r_fail = client.post(
         "/api/copilot/chat/stream",
         headers=headers,
-        json={
-            "action_type": "general_qa",
-            "message": "给我一点秋招准备建议。",
-        },
+        json={"action_type": "general_qa", "message": "给我一点秋招准备建议。"},
     )
-    assert r_roll.status_code == 200, r_roll.text
-    ev_roll = _parse_sse(r_roll.text)
-    assert not any(n == "error" for n, _ in ev_roll)
-    q_roll = next(d for n, d in ev_roll if n == "quota")
-    assert q_roll["used_credit_rollover"] is True
-    assert q_roll["credits"] == 1
-    assert "20" in (q_roll.get("notice") or "")
-    assert q_roll["free_daily_basic_remaining"] == 0
+    assert r_fail.status_code == 200
+    assert any(n == "error" for n, _ in _parse_sse(r_fail.text))
+    assert client.get("/api/profile", headers=headers).json()["credits"] == 2
 
-    # Now exhaust credits to 0 while daily_llm_calls >= 20 -> MUST return 429!
+    # 4. Normal AI Copilot Q&A (`general_qa`) success charges exactly 1 credit (2 -> 1)
+    llm.should_timeout = False
+    r_ok = client.post(
+        "/api/copilot/chat/stream",
+        headers=headers,
+        json={"action_type": "general_qa", "message": "给我一点秋招准备建议。"},
+    )
+    assert r_ok.status_code == 200, r_ok.text
+    ev_ok = _parse_sse(r_ok.text)
+    assert not any(n == "error" for n, _ in ev_ok)
+    q_ok = next(d for n, d in ev_ok if n == "quota")
+    assert q_ok["credits"] == 1
+
+    # 5. Exhaust credits to 0 -> MUST return 429 with error_code=INSUFFICIENT_CREDITS
+    #    and MUST NOT invoke upstream LLM!
     with SessionLocal() as s:
         prof = s.get(UserProfile, uid)
         assert prof is not None
         prof.credits = 0
         s.commit()
 
+    calls_before = len(llm.captured_prompts)
+    llm.should_timeout = True  # Even if called, would error — proving LLM is bypassed
     r_429 = client.post(
         "/api/copilot/chat/stream",
         headers=headers,
-        json={
-            "action_type": "general_qa",
-            "message": "再帮我回答一个问题。",
-        },
+        json={"action_type": "general_qa", "message": "再帮我回答一个问题。"},
     )
     assert r_429.status_code == 429
     detail = r_429.json()["detail"]
     assert detail["code"] == "quota_exceeded"
-    assert "分享真实面试题" in detail["message"]
-    assert "提交有效反馈" in detail["message"]
+    assert detail["error_code"] == "INSUFFICIENT_CREDITS"
+    assert detail["credits"] == 0
+    assert detail["required_credits"] == 1
+    assert len(llm.captured_prompts) == calls_before
+    llm.should_timeout = False

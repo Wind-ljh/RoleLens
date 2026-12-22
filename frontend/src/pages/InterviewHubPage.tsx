@@ -306,9 +306,9 @@ export function InterviewHubPage({
   if (!selectedCompany) {
     const q = overviewQuery.trim().toLowerCase();
     return (
-      <div className="flex flex-col min-h-screen bg-[#F7F8FA]">
+      <div className="flex flex-col min-h-[100dvh] bg-[#F7F8FA]">
         {/* Top white overview header */}
-        <div className="bg-white border-b border-[#E5E7EB] px-8 pt-7 pb-6 flex flex-col gap-5">
+        <div className="bg-white border-b border-[#E5E7EB] px-4 sm:px-8 pt-5 sm:pt-7 pb-5 sm:pb-6 flex flex-col gap-4 sm:gap-5">
           <div className="flex flex-wrap items-center justify-between gap-5 max-w-[1220px] w-full mx-auto">
             <div className="flex flex-col gap-1">
               <h1 className="text-2xl font-bold tracking-tight text-slate-900">
@@ -507,8 +507,8 @@ export function InterviewHubPage({
 
   /* Company question bank detail view */
   return (
-    <div className="flex flex-col min-h-screen bg-[#F7F8FA]">
-      <header className="sticky top-0 z-20 bg-white/95 backdrop-blur-sm border-b border-[#E5E7EB] px-8 py-3.5 flex flex-wrap items-center justify-between gap-3">
+    <div className="flex flex-col min-h-[100dvh] bg-[#F7F8FA]">
+      <header className="sticky top-14 md:top-0 z-20 bg-white/95 backdrop-blur-sm border-b border-[#E5E7EB] px-4 sm:px-8 py-3 sm:py-3.5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2 text-xs">
           <button
             type="button"

@@ -313,6 +313,7 @@ def build_quota_exceeded_detail(
         )
     return {
         "code": "quota_exceeded",
+        "error_code": "INSUFFICIENT_CREDITS",
         "reason": reason,
         "message": message,
         "credits": int(user.credits),

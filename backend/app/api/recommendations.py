@@ -26,6 +26,7 @@ from backend.app.schemas.recommendation import (
     RecommendationRequest,
     RecommendationResponse,
 )
+from backend.app.services.analytics_service import record_ai_usage_safe
 from backend.app.services.recommender import RecommendationService
 from backend.app.services.reranker import RerankerProvider, SiliconFlowRerankerProvider
 from backend.app.services.retriever import (
@@ -108,7 +109,17 @@ async def create_recommendations(
         reranker_provider=eff_reranker,
         embedding_provider=eff_embedder,
     )
-    return await service.recommend(req=req, user=user, resume=resume)
+    resp = await service.recommend(req=req, user=user, resume=resume)
+    if has_auth_identity and req.offset == 0:
+        await record_ai_usage_safe(
+            db,
+            user_id=user.user_id or user.id,
+            feature="job_match",
+            status="success",
+            latency_ms=resp.timing_ms.total_ms,
+            action_detail="recommendations",
+        )
+    return resp
 
 
 @router.get(

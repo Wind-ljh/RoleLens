@@ -655,10 +655,10 @@ export function MatchEvidenceDrawer({
             animate={{ opacity: 1, x: 0 }}
             exit={reduced ? { opacity: 0 } : { opacity: 0, x: 48 }}
             transition={reduced ? { duration: 0.15 } : SPRING_DRAWER}
-            className="relative z-10 m-3 h-[calc(100vh-24px)] w-[min(1160px,calc(100vw-24px))] rounded-2xl border border-[#E5E7EB] bg-[#F7F8FA] shadow-2xl overflow-hidden flex flex-col"
+            className="relative z-10 m-0 sm:m-3 h-[100dvh] sm:h-[calc(100dvh-24px)] w-full sm:w-[min(1160px,calc(100vw-24px))] rounded-none sm:rounded-2xl border-0 sm:border border-[#E5E7EB] bg-[#F7F8FA] shadow-2xl overflow-hidden flex flex-col"
           >
             {/* Header */}
-            <header className="bg-white border-b border-[#E5E7EB] px-6 py-4 flex items-center justify-between gap-4 shrink-0">
+            <header className="bg-white border-b border-[#E5E7EB] px-4 sm:px-6 py-3 sm:py-4 flex items-center justify-between gap-3 sm:gap-4 shrink-0">
               <div className="flex items-center gap-3.5 min-w-0">
                 <CompanyAvatar name={companyName ?? title} size="md" />
                 <div className="flex flex-col gap-0.5 min-w-0">
@@ -719,7 +719,7 @@ export function MatchEvidenceDrawer({
             </header>
 
             {/* Body: independent dual-column scrolling on desktop, natural single scroll on mobile */}
-            <div className="flex-1 min-h-0 overflow-y-auto lg:overflow-hidden p-4 sm:p-6">
+            <div className="flex-1 min-h-0 overflow-y-auto lg:overflow-hidden p-4 sm:p-6 pb-[max(1rem,env(safe-area-inset-bottom))]">
               {loading ? (
                 <div className="flex flex-col lg:flex-row gap-6">
                   <div className="lg:w-[390px] shrink-0 flex flex-col gap-4">

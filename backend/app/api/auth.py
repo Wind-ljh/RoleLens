@@ -129,7 +129,7 @@ async def _find_or_create_profile(
             target_categories=[],
             target_job_types=[],
             plan_tier="free",
-            credits=10,
+            credits=int(get_settings().initial_user_credits),
             daily_llm_calls=0,
             free_daily_advanced_used=0,
             daily_quota_reset_date=shanghai_today(),

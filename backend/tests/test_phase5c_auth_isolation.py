@@ -229,7 +229,8 @@ def test_multi_user_isolation_onboarding_and_shared_interviews(
     assert q_res.status_code == 200
     assert q_res.json()["question"]["status"] == "pending"
     assert q_res.json()["credits_awarded"] == 0
-    assert q_res.json()["current_credits"] == 10
+    # 10 initial - 1 credit for Copilot search session = 9
+    assert q_res.json()["current_credits"] == 9
 
     # Simulate admin approval so the question becomes published (+2 credits) for shared visibility check
     from backend.app.models.community import CompanyInterviewQuestion
@@ -337,7 +338,8 @@ def test_multi_user_isolation_onboarding_and_shared_interviews(
     assert me_a["onboarding_completed"] is True
     assert me_a["education_level"] == "硕士"
     assert me_a["contact_name"] == "艾丽丝"
-    assert me_a["credits"] == 12
+    # 9 after Copilot search + 2 approved interview question reward = 11
+    assert me_a["credits"] == 11
     assert (
         client.get(
             "/api/resumes",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,9 @@ from backend.app.schemas.resume_profile import (
     ResumeListResponse,
     ResumePatchRequest,
     ResumeSummary,
+    ResumeTextUploadRequest,
 )
+from backend.app.services.analytics_service import record_ai_usage_safe
 from backend.app.services.pii_sanitizer import (
     build_outbound_resume_text,
     extract_resume_skills,
@@ -33,6 +36,7 @@ from backend.app.services.resume_parser import (
     ResumeValidationError,
     atomic_delete_resume,
     parse_resume_bytes,
+    parse_resume_plain_text,
     resegment_resume_chunks,
 )
 from backend.app.services.retriever import EmbeddingProvider
@@ -177,12 +181,21 @@ async def upload_resume(
     ),
     settings: Settings = Depends(get_settings),
 ) -> ResumeDetailResponse:
+    t0 = time.perf_counter()
     file_name = file.filename or "resume.pdf"
     file_bytes = await file.read()
 
     try:
         parsed = parse_resume_bytes(file_name=file_name, file_bytes=file_bytes)
     except ResumeValidationError as exc:
+        await record_ai_usage_safe(
+            db,
+            user_id=user.user_id or user.id,
+            feature="resume_parse",
+            status="error",
+            latency_ms=int((time.perf_counter() - t0) * 1000),
+            action_detail="upload",
+        )
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     sanitized_chunks = sanitize_resume_chunks(parsed.chunks_as_dicts())
@@ -229,6 +242,95 @@ async def upload_resume(
             vectorized = True
 
     await db.commit()
+    await record_ai_usage_safe(
+        db,
+        user_id=user.user_id or user.id,
+        feature="resume_parse",
+        status="success",
+        latency_ms=int((time.perf_counter() - t0) * 1000),
+        action_detail="upload",
+    )
+    return _to_resume_detail(resume, vectorized=vectorized)
+
+
+@router.post("/upload-text", response_model=ResumeDetailResponse)
+async def upload_resume_text(
+    req: ResumeTextUploadRequest,
+    user: UserProfile = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_session),
+    embedding_provider: EmbeddingProvider | None = Depends(
+        get_resume_embedding_provider
+    ),
+    settings: Settings = Depends(get_settings),
+) -> ResumeDetailResponse:
+    """Create and activate a sanitized resume version from pasted plain text (mobile-friendly)."""
+    t0 = time.perf_counter()
+    try:
+        parsed = parse_resume_plain_text(req.text)
+    except ResumeValidationError as exc:
+        await record_ai_usage_safe(
+            db,
+            user_id=user.user_id or user.id,
+            feature="resume_parse",
+            status="error",
+            latency_ms=int((time.perf_counter() - t0) * 1000),
+            action_detail="text_paste",
+        )
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    sanitized_chunks = sanitize_resume_chunks(parsed.chunks_as_dicts())
+    parsed_profile = _build_parsed_profile(sanitized_chunks)
+
+    await db.execute(
+        update(Resume).where(Resume.user_id == user.id).values(is_active=False)
+    )
+
+    label = _resolve_version_label("粘贴文本简历", req.version_label)
+    resume = Resume(
+        user_id=user.id,
+        file_name=f"{label}.txt",
+        file_type="txt",
+        file_hash=parsed.file_hash,
+        major=req.major.strip() if req.major else None,
+        graduation_cohort=req.graduation_cohort.strip() if req.graduation_cohort else None,
+        version_label=label,
+        is_active=True,
+        resume_chunks=sanitized_chunks,
+        parsed_profile=parsed_profile,
+    )
+    db.add(resume)
+    await db.flush()
+
+    vectorized = False
+    if embedding_provider is not None:
+        outbound_text = build_outbound_resume_text(sanitized_chunks)
+        if outbound_text:
+            if hasattr(embedding_provider, "embed_query"):
+                vec = embedding_provider.embed_query(outbound_text)
+            else:
+                vec = embedding_provider.embed_texts([outbound_text])[0]
+            db.add(
+                ResumeEmbedding(
+                    resume_id=resume.id,
+                    chunk_id="outbound_summary",
+                    section_type="outbound",
+                    model_name=getattr(
+                        embedding_provider, "model", settings.embedding_model
+                    ),
+                    embedding=vec,
+                )
+            )
+            vectorized = True
+
+    await db.commit()
+    await record_ai_usage_safe(
+        db,
+        user_id=user.user_id or user.id,
+        feature="resume_parse",
+        status="success",
+        latency_ms=int((time.perf_counter() - t0) * 1000),
+        action_detail="text_paste",
+    )
     return _to_resume_detail(resume, vectorized=vectorized)
 
 
@@ -372,6 +474,7 @@ async def reparse_resume(
     settings: Settings = Depends(get_settings),
 ) -> ResumeDetailResponse:
     """Re-segment an existing resume's chunks with the upgraded heading & skill extractor."""
+    t0 = time.perf_counter()
     resume = (
         await db.execute(
             select(Resume).where(Resume.id == resume_id, Resume.user_id == user.id)
@@ -407,6 +510,14 @@ async def reparse_resume(
             vectorized = True
 
     await db.commit()
+    await record_ai_usage_safe(
+        db,
+        user_id=user.user_id or user.id,
+        feature="resume_parse",
+        status="success",
+        latency_ms=int((time.perf_counter() - t0) * 1000),
+        action_detail="reparse",
+    )
     return _to_resume_detail(resume, vectorized=vectorized)
 
 

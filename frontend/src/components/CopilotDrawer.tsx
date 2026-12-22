@@ -116,6 +116,8 @@ export interface CopilotDrawerProps {
   onOpenJobEvidence: (jobId: string) => void;
   onOpenShareQuestion: (companyName?: string) => void;
   onOpenFeedback: () => void;
+  onOpenCreditsInfo?: () => void;
+  onInsufficientCredits?: () => void;
 }
 
 const RISK_BADGE: Record<"high" | "medium" | "low", { label: string; cls: string }> = {
@@ -488,6 +490,8 @@ export function CopilotDrawer({
   onOpenJobEvidence,
   onOpenShareQuestion,
   onOpenFeedback,
+  onOpenCreditsInfo,
+  onInsufficientCredits,
 }: CopilotDrawerProps) {
   const { toast } = useToast();
   const reduced = useReducedMotion();
@@ -605,6 +609,33 @@ export function CopilotDrawer({
       displayUserText: string,
       options?: { skipUserBubble?: boolean; forceNewSession?: boolean },
     ) => {
+      // Pre-flight local balance check so users immediately see the friendly interception modal
+      if (!isUnlimited) {
+        const isMockFollowup =
+          req.action_type === "mock_interview" &&
+          !req.reset_mock &&
+          Boolean(activeMockState && !activeMockState.completed && activeMockState.round > 0);
+        const isAdv =
+          req.action_type === "tailor_resume" ||
+          req.action_type === "interview_sprint" ||
+          req.action_type === "cover_letter";
+        let neededCredits = 1;
+        if (isMockFollowup) {
+          neededCredits = 0;
+        } else if (isAdv && freeDailyRemaining > 0) {
+          neededCredits = 0;
+        } else if (
+          req.action_type === "tailor_resume" ||
+          req.action_type === "interview_sprint"
+        ) {
+          neededCredits = 2;
+        }
+        if (neededCredits > 0 && credits < neededCredits) {
+          onInsufficientCredits?.();
+          return;
+        }
+      }
+
       // Cancel any prior in-flight stream cleanly
       if (abortRef.current) {
         abortRef.current.abort();
@@ -712,6 +743,15 @@ export function CopilotDrawer({
             );
           },
           onError: (err) => {
+            const isCreditsExhausted =
+              err.error_code === "INSUFFICIENT_CREDITS" ||
+              err.status === 402 ||
+              (err.code === "quota_exceeded" && err.reason === "insufficient_credits");
+            if (isCreditsExhausted && onInsufficientCredits) {
+              setMessages((prev) => prev.filter((m) => m.id !== assistantId));
+              onInsufficientCredits();
+              return;
+            }
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantId && m.role === "assistant"
@@ -735,7 +775,16 @@ export function CopilotDrawer({
         setStreaming(false);
       }
     },
-    [sessionId, onQuotaUpdated, toast],
+    [
+      sessionId,
+      onQuotaUpdated,
+      toast,
+      isUnlimited,
+      activeMockState,
+      freeDailyRemaining,
+      credits,
+      onInsufficientCredits,
+    ],
   );
 
   // React to embedded page trigger clicks and isolate job switches cleanly
@@ -914,21 +963,21 @@ export function CopilotDrawer({
           title: "深度解读这个岗位的匹配亮点、短板和待确认项",
           prompt: "深度解读这个岗位的匹配亮点、短板和待确认项",
           actionType: "job_diagnose",
-          badge: "免费解读",
+          badge: isUnlimited ? "无限额度" : "-1 点",
           needsJob: true,
         },
         {
           title: "结合我的简历，这个岗位我最该提前补齐哪些短板？",
           prompt: "结合我的简历，这个岗位我最该提前补齐哪些短板？",
           actionType: "skill_gap",
-          badge: "免费建议",
+          badge: isUnlimited ? "无限额度" : "-1 点",
           needsJob: true,
         },
         {
           title: "生成该岗位的 Top 5 必考面试突击包",
           prompt: `生成「${normalizeValidCompany(context.companyName) ?? context.jobTitle ?? "当前岗位"}」的 Top 5 必考面试突击包`,
           actionType: "interview_sprint",
-          badge: freeDailyRemaining > 0 ? "今日免费 1/1" : "-2 点",
+          badge: isUnlimited ? "无限额度" : freeDailyRemaining > 0 ? "今日免费 1/1" : "-2 点",
           highlight: true,
           needsJob: true,
         },
@@ -936,7 +985,7 @@ export function CopilotDrawer({
           title: "帮我写一封贴合这个岗位的 HR 自荐邮件",
           prompt: "帮我写一封贴合这个岗位的 HR 自荐邮件",
           actionType: "cover_letter",
-          badge: freeDailyRemaining > 0 ? "今日免费 1/1" : "-1 点",
+          badge: isUnlimited ? "无限额度" : freeDailyRemaining > 0 ? "今日免费 1/1" : "-1 点",
           needsJob: true,
         },
       ]
@@ -946,20 +995,20 @@ export function CopilotDrawer({
           prompt: "帮我筛选近 7 天新发、匹配度高的岗位",
           actionType: "search",
           searchPatch: { published_within_days: 7 },
-          badge: "免费搜岗",
+          badge: isUnlimited ? "无限额度" : "-1 点",
           highlight: true,
         },
         {
           title: "结合我的简历，告诉我现阶段最需要补齐哪些知识？",
           prompt: "结合我的简历，告诉我现阶段最需要补齐哪些知识？",
           actionType: "skill_gap",
-          badge: "免费诊断",
+          badge: isUnlimited ? "无限额度" : "-1 点",
         },
         {
           title: "按我的求职偏好，推荐最值得优先投递的 3 类方向",
           prompt: "按我的求职偏好，推荐最值得优先投递的 3 类方向",
           actionType: "general_qa",
-          badge: "免费建议",
+          badge: isUnlimited ? "无限额度" : "-1 点",
         },
       ];
 
@@ -1443,10 +1492,10 @@ export function CopilotDrawer({
             animate={{ opacity: 1, x: 0 }}
             exit={reduced ? { opacity: 0 } : { opacity: 0, x: 42 }}
             transition={reduced ? { duration: 0.15 } : SPRING_DRAWER}
-            className="relative z-10 m-3 h-[calc(100vh-24px)] w-[min(660px,calc(100vw-24px))] rounded-2xl border border-[#E5E7EB] bg-white shadow-2xl overflow-hidden flex flex-col"
+            className="relative z-10 m-0 sm:m-3 h-[100dvh] sm:h-[calc(100dvh-24px)] w-full sm:w-[min(460px,calc(100vw-24px))] md:w-[min(660px,calc(100vw-24px))] rounded-none sm:rounded-2xl border-0 sm:border border-[#E5E7EB] bg-white shadow-2xl overflow-hidden flex flex-col"
           >
             {/* Header */}
-            <header className="px-5 py-4 border-b border-[#E5E7EB] flex items-center justify-between gap-3 shrink-0">
+            <header className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-[#E5E7EB] flex items-center justify-between gap-2 sm:gap-3 shrink-0">
               <div className="flex items-center gap-2 min-w-0">
                 <span className="inline-flex items-center gap-1.5 text-sm font-bold text-[#031A16] shrink-0">
                   <BrandLogo size="xs" />
@@ -1466,9 +1515,14 @@ export function CopilotDrawer({
                     <span className="hidden sm:inline-flex px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200/80 text-emerald-800 text-[10px] font-semibold">
                       {freeDailyRemaining > 0 ? "今日免费 1/1" : "免费已用"}
                     </span>
-                    <span className="px-2.5 py-0.5 rounded-full bg-mint-50 text-ink-800 text-[11px] font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => onOpenCreditsInfo?.()}
+                      title="点击查看点数说明"
+                      className="px-2.5 py-0.5 rounded-full bg-mint-50 hover:bg-emerald-100/80 border border-emerald-200/70 text-ink-800 text-[11px] font-semibold transition-colors"
+                    >
                       剩余 {credits} 点
-                    </span>
+                    </button>
                   </>
                 )}
                 <button
@@ -1702,7 +1756,7 @@ export function CopilotDrawer({
               const showCoverLetterChip = Boolean(context.jobId);
               const showQuickChips = showSprintChip || showCoverLetterChip;
               return (
-                <div className="border-t border-[#E5E7EB] bg-white p-3.5 flex flex-col gap-2.5 shrink-0">
+                <div className="border-t border-[#E5E7EB] bg-white p-3 sm:p-3.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] flex flex-col gap-2.5 shrink-0">
                   {showQuickChips && (
                     <div className="flex flex-wrap items-center gap-2 text-[11px]">
                       {showSprintChip && (
@@ -1773,14 +1827,14 @@ export function CopilotDrawer({
                         : `请输入第 ${activeMockState.round + 1}/${activeMockState.maxRounds} 轮模拟面试回答…`
                       : "输入你的求职问题，如“优化这段项目经历”…"
                   }
-                  className="flex-1 h-10 text-xs bg-[#F7F8FA]"
+                  className="flex-1 h-11 sm:h-10 text-base md:text-xs bg-[#F7F8FA]"
                 />
                 {activeMockState && !activeMockState.completed && !streaming && (
                   <Button
                     variant="outline"
                     size="sm"
                     onClick={exitMockInterviewMode}
-                    className="h-10 px-3 shrink-0 text-xs text-slate-600"
+                    className="h-11 sm:h-10 px-3 shrink-0 text-xs text-slate-600"
                   >
                     退出模拟
                   </Button>
@@ -1790,7 +1844,7 @@ export function CopilotDrawer({
                     variant="outline"
                     size="sm"
                     onClick={stopStreaming}
-                    className="h-10 px-4 shrink-0 border-red-200 text-red-700 hover:bg-red-50"
+                    className="h-11 sm:h-10 px-4 shrink-0 border-red-200 text-red-700 hover:bg-red-50"
                   >
                     <Square className="h-3 w-3 fill-current" />
                     <span>停止生成</span>
@@ -1800,7 +1854,7 @@ export function CopilotDrawer({
                     size="sm"
                     disabled={!inputValue.trim()}
                     onClick={() => handleComposerSend()}
-                    className="h-10 px-4 shrink-0 active:scale-[0.98]"
+                    className="h-11 sm:h-10 px-4 shrink-0 active:scale-[0.98]"
                   >
                     <Send className="h-3.5 w-3.5" />
                     <span>发送</span>

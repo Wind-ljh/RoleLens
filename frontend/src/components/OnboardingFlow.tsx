@@ -89,9 +89,11 @@ export function OnboardingFlow({
   const [availableMonths, setAvailableMonths] = useState<number>(profile?.available_months ?? 3);
   const [savingPrefs, setSavingPrefs] = useState(false);
 
-  // Step 2 upload state
+  // Step 2 upload state (file upload OR mobile-friendly pasted text)
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [resumeInputMode, setResumeInputMode] = useState<"file" | "text">("file");
+  const [pastedText, setPastedText] = useState("");
   const [versionLabel, setVersionLabel] = useState("");
   const [isDragging, setIsDragging] = useState(false);
 
@@ -185,10 +187,18 @@ export function OnboardingFlow({
   };
 
   const handleStartMatching = async () => {
-    if (!selectedFile) {
+    if (resumeInputMode === "file" && !selectedFile) {
       toast({
         title: "请先选择简历文件",
-        description: "支持拖拽或点击上传 PDF / DOCX 文件。",
+        description: "支持拖拽或点击上传 PDF / DOCX 文件，也可切换为「粘贴简历文本」。",
+        variant: "warning",
+      });
+      return;
+    }
+    if (resumeInputMode === "text" && pastedText.trim().length < 20) {
+      toast({
+        title: "请先粘贴简历正文",
+        description: "请至少输入 20 个字符（如教育背景、技能或项目经历）。",
         variant: "warning",
       });
       return;
@@ -201,10 +211,17 @@ export function OnboardingFlow({
 
     const startedAt = performance.now();
     try {
-      const uploaded = await api.uploadResume(selectedFile, {
-        graduation_cohort: graduationCohort,
-        version_label: versionLabel.trim() || undefined,
-      });
+      const uploaded =
+        resumeInputMode === "text"
+          ? await api.uploadResumeText({
+              text: pastedText.trim(),
+              graduation_cohort: graduationCohort,
+              version_label: versionLabel.trim() || "手机端粘贴版",
+            })
+          : await api.uploadResume(selectedFile!, {
+              graduation_cohort: graduationCohort,
+              version_label: versionLabel.trim() || undefined,
+            });
       onResumeUploaded(uploaded);
 
       const elapsed = performance.now() - startedAt;
@@ -267,8 +284,8 @@ export function OnboardingFlow({
   }, [step, uploadError]);
 
   return (
-    <div className="min-h-screen w-full bg-[#F7F8FA] flex items-center justify-center p-4 md:p-6">
-      <div className="w-full max-w-[1280px] min-h-[720px] bg-white rounded-2xl border border-[#E5E7EB] overflow-hidden flex flex-col">
+    <div className="min-h-[100dvh] w-full bg-[#F7F8FA] flex items-center justify-center p-0 sm:p-4 md:p-6">
+      <div className="w-full max-w-[1280px] min-h-[100dvh] sm:min-h-[720px] bg-white rounded-none sm:rounded-2xl border-0 sm:border border-[#E5E7EB] overflow-hidden flex flex-col">
         <AnimatePresence mode="wait" custom={direction}>
           {step === 1 && (
             <motion.section
@@ -281,7 +298,7 @@ export function OnboardingFlow({
               className="flex-1 flex flex-col lg:flex-row"
             >
               {/* Left mint-cyan gradient brand panel */}
-              <div className="lg:w-[46%] mint-gradient p-10 lg:p-14 flex flex-col justify-between border-b lg:border-b-0 lg:border-r border-[#E5E7EB] gap-8">
+              <div className="lg:w-[46%] mint-gradient p-5 sm:p-10 lg:p-14 flex flex-col justify-between border-b lg:border-b-0 lg:border-r border-[#E5E7EB] gap-4 lg:gap-8">
                 <div className="flex items-center gap-3">
                   <BrandLogo size="md" />
                   <div className="flex flex-col">
@@ -313,7 +330,7 @@ export function OnboardingFlow({
               </div>
 
               {/* Right clean white preference form */}
-              <div className="flex-1 bg-white p-8 lg:p-12 flex flex-col justify-between gap-6">
+              <div className="flex-1 bg-white p-5 sm:p-8 lg:p-12 pb-[max(1.5rem,env(safe-area-inset-bottom))] flex flex-col justify-between gap-6">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2 text-xs text-slate-400">
                     <span className="w-6 h-1.5 rounded-full bg-[#00E599]" />
@@ -455,12 +472,12 @@ export function OnboardingFlow({
                     <label className="text-xs font-semibold text-slate-800">
                       学历与毕业届别（用于自动核对基本条件）
                     </label>
-                    <div className="grid grid-cols-3 gap-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                       <select
                         value={educationLevel}
                         onChange={(e) => setEducationLevel(e.target.value)}
                         aria-label="当前学历"
-                        className="h-10 px-3 rounded-lg border border-hairline bg-[#F7F8FA] text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-mint-500/40"
+                        className="h-11 sm:h-10 px-3 rounded-lg border border-hairline bg-[#F7F8FA] text-base md:text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-mint-500/40"
                       >
                         {EDU_OPTIONS.map((edu) => (
                           <option key={edu} value={edu}>
@@ -472,7 +489,7 @@ export function OnboardingFlow({
                         value={graduationCohort}
                         onChange={(e) => setGraduationCohort(e.target.value)}
                         aria-label="毕业届别"
-                        className="h-10 px-3 rounded-lg border border-hairline bg-[#F7F8FA] text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-mint-500/40"
+                        className="h-11 sm:h-10 px-3 rounded-lg border border-hairline bg-[#F7F8FA] text-base md:text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-mint-500/40"
                       >
                         {COHORT_OPTIONS.map((c) => (
                           <option key={c} value={c}>
@@ -484,7 +501,7 @@ export function OnboardingFlow({
                         value={String(availableMonths)}
                         onChange={(e) => setAvailableMonths(Number(e.target.value))}
                         aria-label="可实习月数"
-                        className="h-10 px-3 rounded-lg border border-hairline bg-[#F7F8FA] text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-mint-500/40"
+                        className="h-11 sm:h-10 px-3 rounded-lg border border-hairline bg-[#F7F8FA] text-base md:text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-mint-500/40"
                       >
                         {MONTHS_OPTIONS.map((m) => (
                           <option key={m} value={String(m)}>
@@ -521,7 +538,7 @@ export function OnboardingFlow({
               exit="exit"
               className="flex-1 flex flex-col lg:flex-row"
             >
-              <div className="lg:w-[46%] mint-gradient p-10 lg:p-14 flex flex-col justify-between border-b lg:border-b-0 lg:border-r border-[#E5E7EB] gap-8">
+              <div className="lg:w-[46%] mint-gradient p-5 sm:p-10 lg:p-14 flex flex-col justify-between border-b lg:border-b-0 lg:border-r border-[#E5E7EB] gap-4 lg:gap-8">
                 <div className="flex items-center gap-3">
                   <BrandLogo size="md" />
                   <div className="flex flex-col">
@@ -552,7 +569,7 @@ export function OnboardingFlow({
                 </div>
               </div>
 
-              <div className="flex-1 bg-white p-8 lg:p-12 flex flex-col justify-between gap-6">
+              <div className="flex-1 bg-white p-5 sm:p-8 lg:p-12 pb-[max(1.5rem,env(safe-area-inset-bottom))] flex flex-col justify-between gap-6">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2 text-xs text-slate-400">
                     <span className="w-6 h-1.5 rounded-full bg-[#00E599]" />
@@ -586,63 +603,135 @@ export function OnboardingFlow({
                     <Upload className="h-8 w-8 text-slate-800" />
                   </div>
 
-                  {/* Interactive drag-and-drop zone */}
-                  <div
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => fileInputRef.current?.click()}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
+                  {/* Mode switcher: File Upload vs Paste Text (mobile WebView friendly) */}
+                  <div className="w-full grid grid-cols-2 p-1 rounded-xl bg-[#F7F8FA] border border-[#E5E7EB] text-xs font-medium">
+                    <button
+                      type="button"
+                      onClick={() => setResumeInputMode("file")}
+                      className={cn(
+                        "h-9 rounded-lg transition-colors",
+                        resumeInputMode === "file"
+                          ? "bg-white text-slate-900 font-semibold shadow-xs"
+                          : "text-slate-500 hover:text-slate-800",
+                      )}
+                    >
+                      上传 PDF / DOCX
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setResumeInputMode("text")}
+                      className={cn(
+                        "h-9 rounded-lg transition-colors",
+                        resumeInputMode === "text"
+                          ? "bg-white text-slate-900 font-semibold shadow-xs"
+                          : "text-slate-500 hover:text-slate-800",
+                      )}
+                    >
+                      粘贴简历文本
+                    </button>
+                  </div>
+
+                  {resumeInputMode === "file" ? (
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => fileInputRef.current?.click()}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          fileInputRef.current?.click();
+                        }
+                      }}
+                      onDragOver={(e) => {
                         e.preventDefault();
-                        fileInputRef.current?.click();
-                      }
-                    }}
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      setIsDragging(true);
-                    }}
-                    onDragLeave={() => setIsDragging(false)}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      setIsDragging(false);
-                      validateAndPickFile(e.dataTransfer.files?.[0] ?? null);
-                    }}
-                    className={cn(
-                      "w-full p-6 rounded-xl border-2 border-dashed flex flex-col items-center gap-2.5 cursor-pointer transition-all",
-                      isDragging
-                        ? "border-mint-500 bg-mint-50 scale-[1.01]"
-                        : selectedFile
-                          ? "border-emerald-300 bg-mint-50/40"
-                          : "border-slate-300 bg-[#F7F8FA]/60 hover:border-mint-500/70 hover:bg-mint-50/30",
-                    )}
-                  >
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept=".pdf,.docx"
-                      className="hidden"
-                      onChange={(e) => validateAndPickFile(e.target.files?.[0] ?? null)}
-                    />
-                    {selectedFile ? (
-                      <div className="flex flex-col items-center gap-1.5 text-center">
-                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white border border-emerald-200 text-xs font-semibold text-ink-800">
-                          <FileText className="h-3.5 w-3.5 text-emerald-600" />
-                          <span className="max-w-[260px] truncate">{selectedFile.name}</span>
-                        </span>
-                        <span className="text-[11px] text-slate-500">
-                          {(selectedFile.size / 1024).toFixed(0)} KB · 点击可更换文件
-                        </span>
-                      </div>
-                    ) : (
-                      <>
-                        <span className="px-5 py-2 rounded-full bg-white border border-hairline text-xs font-semibold text-slate-800">
-                          点击或拖拽上传您的简历
-                        </span>
-                        <span className="text-xs text-slate-500">
-                          支持 PDF 或 DOCX 格式，大小不超过 10MB
-                        </span>
-                      </>
-                    )}
+                        setIsDragging(true);
+                      }}
+                      onDragLeave={() => setIsDragging(false)}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setIsDragging(false);
+                        validateAndPickFile(e.dataTransfer.files?.[0] ?? null);
+                      }}
+                      className={cn(
+                        "w-full p-6 rounded-xl border-2 border-dashed flex flex-col items-center gap-2.5 cursor-pointer transition-all",
+                        isDragging
+                          ? "border-mint-500 bg-mint-50 scale-[1.01]"
+                          : selectedFile
+                            ? "border-emerald-300 bg-mint-50/40"
+                            : "border-slate-300 bg-[#F7F8FA]/60 hover:border-mint-500/70 hover:bg-mint-50/30",
+                      )}
+                    >
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept=".pdf,.docx"
+                        className="hidden"
+                        onChange={(e) => validateAndPickFile(e.target.files?.[0] ?? null)}
+                      />
+                      {selectedFile ? (
+                        <div className="flex flex-col items-center gap-1.5 text-center">
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white border border-emerald-200 text-xs font-semibold text-ink-800">
+                            <FileText className="h-3.5 w-3.5 text-emerald-600" />
+                            <span className="max-w-[260px] truncate">{selectedFile.name}</span>
+                          </span>
+                          <span className="text-[11px] text-slate-500">
+                            {(selectedFile.size / 1024).toFixed(0)} KB · 点击可更换文件
+                          </span>
+                        </div>
+                      ) : (
+                        <>
+                          <span className="px-5 py-2 rounded-full bg-white border border-hairline text-xs font-semibold text-slate-800">
+                            点击或拖拽上传您的简历
+                          </span>
+                          <span className="text-xs text-slate-500">
+                            支持 PDF 或 DOCX 格式，大小不超过 10MB
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="w-full flex flex-col gap-1.5">
+                      <textarea
+                        value={pastedText}
+                        onChange={(e) => setPastedText(e.target.value)}
+                        rows={7}
+                        placeholder="直接粘贴简历文字内容（教育背景、核心技能、实习或项目经历），至少 20 字…"
+                        className="w-full rounded-xl border border-[#E5E7EB] bg-[#F7F8FA] px-3.5 py-2.5 text-base md:text-xs text-slate-900 leading-relaxed placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-mint-500/40 focus:border-mint-500"
+                      />
+                      <span className="text-[11px] text-slate-400 text-right">
+                        已输入 {pastedText.trim().length} 字
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Mobile WebView friendly fallback tip */}
+                  <div className="md:hidden w-full p-3 rounded-xl bg-amber-50/80 border border-amber-200/80 flex items-center justify-between gap-2.5 text-[11px] text-amber-900">
+                    <span className="leading-snug">
+                      手机内置浏览器不便选文件？可切换到「粘贴简历文本」快速体验，或复制链接至电脑端上传 PDF。
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard
+                          ?.writeText(window.location.href)
+                          .then(() =>
+                            toast({
+                              title: "已复制当前页面链接",
+                              description: "粘贴到电脑浏览器打开即可上传 PDF 简历。",
+                              variant: "success",
+                            }),
+                          )
+                          .catch(() =>
+                            toast({
+                              title: "请手动复制浏览器地址栏链接",
+                              variant: "warning",
+                            }),
+                          );
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-white border border-amber-200 text-amber-900 font-semibold whitespace-nowrap shrink-0"
+                    >
+                      复制链接
+                    </button>
                   </div>
 
                   <div className="w-full flex flex-col gap-1">

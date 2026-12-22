@@ -409,6 +409,38 @@ def parse_resume_bytes(
     )
 
 
+def parse_resume_plain_text(
+    text: str,
+    *,
+    file_name: str = "pasted_resume.txt",
+) -> ParsedResumeResult:
+    """Parse pasted plain-text resume content into structured chunks without logging PII."""
+    del file_name
+    cleaned_text = clean_plain_text(text or "")
+    if len(cleaned_text.strip()) < 20:
+        raise ResumeValidationError("粘贴的简历文本过短，请至少输入 20 个有效字符。")
+    raw_bytes = cleaned_text.encode("utf-8")
+    file_hash = hashlib.sha256(raw_bytes).hexdigest()
+    chunks, sections = _segment_resume_text(cleaned_text)
+    if not chunks:
+        raise ResumeValidationError("未能从文本中识别出有效简历内容，请检查后重试。")
+    section_counts = {k: len(v) for k, v in sections.items() if v}
+    logger.info(
+        "Parsed pasted resume text file_hash=%s size_bytes=%d chunks=%d sections=%s",
+        file_hash[:12],
+        len(raw_bytes),
+        len(chunks),
+        section_counts,
+    )
+    return ParsedResumeResult(
+        file_type="txt",
+        file_hash=file_hash,
+        size_bytes=len(raw_bytes),
+        resume_chunks=chunks,
+        sections=sections,
+    )
+
+
 def parse_resume_file(
     file_path: Path | str,
     *,

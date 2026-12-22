@@ -3,6 +3,7 @@
  * 所有路径、方法与请求/响应类型均以 `frontend/src/types/api.ts` 为唯一契约。
  */
 import type {
+  AdminAnalyticsOverviewResponse,
   AdminFeedbackListResponse,
   AdminFeedbackReviewResponse,
   AdminInterviewListResponse,
@@ -10,11 +11,13 @@ import type {
   AdminPendingSummary,
   AdminReviewDecisionRequest,
   AdminStatusFilter,
+  AnalyticsRangeDays,
   AuthLoginRequest,
   AuthMeResponse,
   AuthRegisterRequest,
   AuthTokenResponse,
   CompanyDetailResponse,
+  CreditsPolicyResponse,
   FavoritesResponse,
   FeedbackRequest,
   FeedbackResponse,
@@ -36,6 +39,7 @@ import type {
   ResumeDetail,
   ResumeListResponse,
   ResumePatchRequest,
+  ResumeTextUploadRequest,
   SendCodeRequest,
   SendCodeResponse,
   SessionStateResponse,
@@ -295,6 +299,8 @@ export const api = {
     }
     return request<ResumeDetail>("POST", "/api/resumes/upload", { form });
   },
+  uploadResumeText: (body: ResumeTextUploadRequest) =>
+    request<ResumeDetail>("POST", "/api/resumes/upload-text", { json: body }),
   getResume: (resumeId: string) => request<ResumeDetail>("GET", `/api/resumes/${resumeId}`),
   patchResume: (resumeId: string, patch: ResumePatchRequest) =>
     request<ResumeDetail>("PATCH", `/api/resumes/${resumeId}`, { json: patch }),
@@ -334,6 +340,8 @@ export const api = {
 
   // Meta
   getWaterline: () => request<SourceWaterlineResponse>("GET", "/api/meta/waterline"),
+  getCreditsPolicy: () =>
+    request<CreditsPolicyResponse>("GET", "/api/meta/credits-policy"),
 
   // Companies & interview questions
   getCompanyDetail: (name: string) =>
@@ -381,4 +389,36 @@ export const api = {
       `/api/admin/interview-submissions/${submissionId}/review`,
       { json: body },
     ),
+
+  // Admin operational analytics
+  adminAnalyticsOverview: (days: AnalyticsRangeDays = 14) =>
+    request<AdminAnalyticsOverviewResponse>("GET", "/api/admin/analytics/overview", {
+      query: { days },
+    }),
 };
+
+/**
+ * Silent fire-and-forget page view beacon.
+ * NEVER throws, NEVER triggers `notifyUnauthorized()`, and NEVER shows user-facing errors.
+ */
+export function trackPageViewSilent(visitorId: string, path: string): void {
+  try {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    const token = loadAuthToken();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    void fetch(`${API_BASE}/api/analytics/pageview`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ visitor_id: visitorId, path }),
+      keepalive: true,
+    }).catch(() => {
+      // Silently swallow network errors
+    });
+  } catch {
+    // Silently swallow runtime errors
+  }
+}

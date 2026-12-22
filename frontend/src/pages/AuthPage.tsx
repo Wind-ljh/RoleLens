@@ -115,6 +115,24 @@ export function AuthPage({
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const [initialCredits, setInitialCredits] = useState<number>(10);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getCreditsPolicy()
+      .then((res) => {
+        if (!cancelled && typeof res.initial_credits === "number") {
+          setInitialCredits(res.initial_credits);
+        }
+      })
+      .catch(() => {
+        // Fallback to default 10 silently
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     setView(initialMode);
@@ -306,9 +324,9 @@ export function AuthPage({
     (view === "login" && loginMethod === "password");
 
   return (
-    <div className="min-h-screen w-full grid grid-cols-1 lg:grid-cols-12 bg-white">
-      {/* Left 7 columns: Brand Showcase & Miniature Product Preview */}
-      <section className="lg:col-span-7 relative overflow-hidden bg-gradient-to-br from-[#E6FFF5] via-[#EBF8FF] to-[#F7F8FA] border-b lg:border-b-0 lg:border-r border-[#E5E7EB] px-7 py-8 sm:px-12 lg:px-16 lg:py-12 flex flex-col justify-between gap-10">
+    <div className="min-h-[100dvh] w-full grid grid-cols-1 lg:grid-cols-12 bg-white overflow-x-hidden">
+      {/* Left 7 columns: Brand Showcase & Miniature Product Preview (compact header on mobile) */}
+      <section className="lg:col-span-7 relative overflow-hidden bg-gradient-to-br from-[#E6FFF5] via-[#EBF8FF] to-[#F7F8FA] border-b lg:border-b-0 lg:border-r border-[#E5E7EB] px-5 py-4 sm:px-10 sm:py-5 lg:px-16 lg:py-12 flex flex-col justify-between gap-0 lg:gap-10">
         {/* Subtle hairline grid overlay */}
         <div
           aria-hidden="true"
@@ -338,8 +356,8 @@ export function AuthPage({
           </span>
         </div>
 
-        {/* Center headline + miniature static preview card */}
-        <div className="relative z-10 flex flex-col gap-7 max-w-[580px]">
+        {/* Center headline + miniature static preview card (desktop lg+ only so form is above the fold on mobile) */}
+        <div className="hidden lg:flex relative z-10 flex-col gap-7 max-w-[580px]">
           <motion.div
             initial={reduced ? { opacity: 0 } : { opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
@@ -427,8 +445,8 @@ export function AuthPage({
           </motion.div>
         </div>
 
-        {/* Bottom 3 minimalist highlights */}
-        <div className="relative z-10 grid grid-cols-1 sm:grid-cols-3 gap-4 pt-6 border-t border-slate-900/10">
+        {/* Bottom 3 minimalist highlights (desktop lg+ only) */}
+        <div className="hidden lg:grid relative z-10 grid-cols-1 sm:grid-cols-3 gap-4 pt-6 border-t border-slate-900/10">
           {HIGHLIGHTS.map((item) => {
             const Icon = item.icon;
             return (
@@ -449,7 +467,7 @@ export function AuthPage({
       </section>
 
       {/* Right 5 columns: Clean White Auth Card */}
-      <section className="lg:col-span-5 bg-white flex items-center justify-center px-6 py-10 sm:px-10">
+      <section className="lg:col-span-5 bg-white flex items-start lg:items-center justify-center px-5 py-6 sm:px-10 sm:py-10 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
         <motion.div
           initial={reduced ? { opacity: 0 } : { opacity: 0, y: 10 }}
           animate={{ opacity: 1, y: 0 }}
@@ -704,7 +722,7 @@ export function AuthPage({
               <Button
                 type="submit"
                 disabled={submitting}
-                className="h-10 text-xs font-bold bg-[#00E599] hover:bg-[#00d18b] text-[#031A16] mt-0.5 active:scale-[0.98]"
+                className="h-11 sm:h-10 text-xs font-bold bg-[#00E599] hover:bg-[#00d18b] text-[#031A16] mt-0.5 active:scale-[0.98]"
               >
                 {submitting
                   ? view === "register"
@@ -718,10 +736,20 @@ export function AuthPage({
                       ? "确认重置密码"
                       : "进入求职工作台"}
               </Button>
+              {view === "register" && (
+                <p className="text-[11px] text-slate-400 leading-relaxed text-center pt-0.5">
+                  职镜目前处于免费公测期，注册即赠 {initialCredits}{" "}
+                  初始体验点数（浏览根据简历智能推荐排序的岗位、匹配亮点高亮等功能完全免费，仅 AI 问答、深度诊断与模拟面试按次消耗）。
+                </p>
+              )}
             </form>
 
             <div className="pt-3.5 border-t border-[#E5E7EB] flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
-              <span>新用户默认赠 10 点数 + 每日 1 次免费高级体验</span>
+              {view === "register" ? (
+                <span>已享每日免费高级体验</span>
+              ) : (
+                <span>新用户默认赠 {initialCredits} 点数 + 每日 1 次免费高级体验</span>
+              )}
               <button
                 type="button"
                 onClick={handleFillDemo}

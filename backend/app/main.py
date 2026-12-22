@@ -12,6 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.api.admin import router as admin_router
+from backend.app.api.analytics import router as analytics_router
 from backend.app.api.auth import router as auth_router
 from backend.app.api.companies import router as companies_router
 from backend.app.api.copilot import router as copilot_router
@@ -61,6 +62,7 @@ app.add_middleware(
 
 app.include_router(auth_router)
 app.include_router(admin_router)
+app.include_router(analytics_router)
 app.include_router(jobs_router)
 app.include_router(internal_ingest_router)
 app.include_router(resumes_router)

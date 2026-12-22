@@ -120,10 +120,10 @@ export function CompanyDetailDrawer({
             animate={{ opacity: 1, x: 0 }}
             exit={reduced ? { opacity: 0 } : { opacity: 0, x: 42 }}
             transition={reduced ? { duration: 0.15 } : SPRING_DRAWER}
-            className="relative z-10 m-3 h-[calc(100vh-24px)] w-[min(920px,calc(100vw-24px))] rounded-2xl border border-[#E5E7EB] bg-white shadow-2xl overflow-hidden flex flex-col"
+            className="relative z-10 m-0 sm:m-3 h-[100dvh] sm:h-[calc(100dvh-24px)] w-full sm:w-[min(920px,calc(100vw-24px))] rounded-none sm:rounded-2xl border-0 sm:border border-[#E5E7EB] bg-white shadow-2xl overflow-hidden flex flex-col"
           >
             {/* Mint gradient header */}
-            <header className="mint-gradient border-b border-[#E5E7EB] px-7 py-5 flex flex-wrap items-center justify-between gap-4 shrink-0">
+            <header className="mint-gradient border-b border-[#E5E7EB] px-4 sm:px-7 py-4 sm:py-5 flex flex-wrap items-center justify-between gap-3 sm:gap-4 shrink-0">
               <div className="flex items-center gap-4 min-w-0">
                 <CompanyAvatar name={companyName} size="lg" />
                 <div className="flex flex-col gap-1.5 min-w-0">

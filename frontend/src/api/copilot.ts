@@ -95,16 +95,23 @@ function parseHttpError(status: number, bodyText: string): CopilotErrorEvent {
       typeof obj.code === "string"
         ? obj.code
         : status === 429
-          ? "quota_exceeded"
+          ? "rate_limited"
           : "http_error";
     const message =
       typeof obj.message === "string" && obj.message.trim()
         ? obj.message
         : status === 429
-          ? "当前可用点数不足，本次未扣除任何免费次数或点数。"
+          ? "请求过于频繁，请稍后再试，本次未扣除点数。"
           : "服务暂时不可用，本次未扣除任何免费次数或点数，请稍后重试。";
+    const errorCode =
+      typeof obj.error_code === "string"
+        ? obj.error_code
+        : status === 402
+          ? "INSUFFICIENT_CREDITS"
+          : undefined;
     return {
       code,
+      error_code: errorCode,
       status,
       message,
       reason: typeof obj.reason === "string" ? obj.reason : undefined,
@@ -124,9 +131,9 @@ function parseHttpError(status: number, bodyText: string): CopilotErrorEvent {
 
   if (status === 429) {
     return {
-      code: "quota_exceeded",
+      code: "rate_limited",
       status: 429,
-      message: "当前可用点数不足，可通过分享真实面试题或提交有效反馈免费补充点数。",
+      message: "请求过于频繁，请稍后再试，本次未扣除点数。",
     };
   }
 

@@ -13,6 +13,7 @@ import type {
   AuthMeResponse,
   AuthTokenResponse,
   CopilotActionType,
+  CreditsPolicyResponse,
   QuotaEventPayload,
   ResumeDetail,
   ResumeSummary,
@@ -34,19 +35,24 @@ import { JobFeedPage } from "@/pages/JobFeedPage";
 import { ResumeProfilePage } from "@/pages/ResumeProfilePage";
 import { InterviewHubPage } from "@/pages/InterviewHubPage";
 import { FavoritesPage } from "@/pages/FavoritesPage";
+import { AdminDashboardPage } from "@/pages/AdminDashboardPage";
 import { AdminReviewPage } from "@/pages/AdminReviewPage";
+import { usePageViewTracker } from "@/hooks/usePageViewTracker";
 import { MatchEvidenceDrawer } from "@/components/MatchEvidenceDrawer";
 import { CompanyDetailDrawer } from "@/components/CompanyDetailDrawer";
 import { CopilotDrawer, type CopilotContext } from "@/components/CopilotDrawer";
 import { SubmitQuestionModal } from "@/components/SubmitQuestionModal";
 import { FeedbackModal } from "@/components/FeedbackModal";
 import { NewUserGuideModal } from "@/components/NewUserGuideModal";
+import { CreditsInfoDialog } from "@/components/CreditsInfoDialog";
+import { InsufficientCreditsModal } from "@/components/InsufficientCreditsModal";
 
 type AuthStatus = "loading" | "authenticated" | "unauthenticated";
 
 function JobPilotShell() {
   const navigate = useNavigate();
   const location = useLocation();
+  usePageViewTracker();
 
   const [authStatus, setAuthStatus] = useState<AuthStatus>("loading");
   const [authUser, setAuthUser] = useState<AuthMeResponse | null>(null);
@@ -85,6 +91,24 @@ function JobPilotShell() {
 
   const [guideOpen, setGuideOpen] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [creditsInfoOpen, setCreditsInfoOpen] = useState(false);
+  const [insufficientCreditsOpen, setInsufficientCreditsOpen] = useState(false);
+  const [creditsPolicy, setCreditsPolicy] = useState<CreditsPolicyResponse | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getCreditsPolicy()
+      .then((res) => {
+        if (!cancelled) setCreditsPolicy(res);
+      })
+      .catch(() => {
+        // Non-blocking fallback defaults inside CreditsInfoDialog
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const resetAllAccountState = useCallback((clearCacheUserId?: string | null) => {
     clearAuthToken();
@@ -437,7 +461,7 @@ function JobPilotShell() {
 
   if (authStatus === "loading") {
     return (
-      <div className="min-h-screen bg-[#F7F8FA] flex items-center justify-center">
+      <div className="min-h-[100dvh] bg-[#F7F8FA] flex items-center justify-center">
         <div className="flex items-center gap-2.5 text-xs text-slate-500">
           <span className="w-2.5 h-2.5 rounded-full bg-[#00E599] animate-pulse" />
           <span>正在加载你的求职工作台…</span>
@@ -463,6 +487,7 @@ function JobPilotShell() {
         creditsPulseKey={creditsPulseKey}
         onOpenGuide={() => setGuideOpen(true)}
         onOpenFeedback={() => setFeedbackOpen(true)}
+        onOpenCreditsInfo={() => setCreditsInfoOpen(true)}
         onLogout={handleLogout}
       >
         {node}
@@ -529,6 +554,7 @@ function JobPilotShell() {
               onAskCopilot={handleAskCopilot}
               onWaterlineLoaded={setTotalJobsBadge}
               onFavoritesChanged={setFavoritesCount}
+              onOpenCreditsInfo={() => setCreditsInfoOpen(true)}
               externalFilterCommand={feedFilterCommand}
               matchingVersion={matchingVersion}
               lastLoadedMatchingVersionRef={lastFeedMatchingVersionRef}
@@ -550,6 +576,7 @@ function JobPilotShell() {
               onAskCopilot={handleAskCopilot}
               onWaterlineLoaded={setTotalJobsBadge}
               onFavoritesChanged={setFavoritesCount}
+              onOpenCreditsInfo={() => setCreditsInfoOpen(true)}
               externalFilterCommand={feedFilterCommand}
               matchingVersion={matchingVersion}
             />,
@@ -600,7 +627,21 @@ function JobPilotShell() {
         />
         <Route
           path="/admin"
-          element={<Navigate to={isAdmin ? "/admin/reviews" : "/"} replace />}
+          element={<Navigate to={isAdmin ? "/admin/dashboard" : "/"} replace />}
+        />
+        <Route
+          path="/admin/dashboard"
+          element={
+            !isAuthenticated ? (
+              <Navigate to="/login" replace />
+            ) : !isAdmin ? (
+              <Navigate to="/" replace />
+            ) : (
+              requireWorkbench(
+                <AdminDashboardPage key={`admin-dashboard-${accountSessionKey}`} />,
+              )
+            )
+          }
         />
         <Route
           path="/admin/reviews"
@@ -675,6 +716,8 @@ function JobPilotShell() {
             onOpenJobEvidence={(jobId) => handleOpenEvidence(jobId, activeResumeId, false)}
             onOpenShareQuestion={handleOpenShareQuestion}
             onOpenFeedback={() => setFeedbackOpen(true)}
+            onOpenCreditsInfo={() => setCreditsInfoOpen(true)}
+            onInsufficientCredits={() => setInsufficientCreditsOpen(true)}
           />
 
           <SubmitQuestionModal
@@ -697,6 +740,21 @@ function JobPilotShell() {
               setGuideOpen(false);
               navigate("/onboarding");
             }}
+          />
+
+          <CreditsInfoDialog
+            open={creditsInfoOpen}
+            credits={profile?.credits ?? authUser?.credits ?? 10}
+            isUnlimited={isAdmin}
+            policy={creditsPolicy}
+            onOpenChange={setCreditsInfoOpen}
+            onOpenFeedback={() => setFeedbackOpen(true)}
+          />
+
+          <InsufficientCreditsModal
+            open={insufficientCreditsOpen}
+            onOpenChange={setInsufficientCreditsOpen}
+            onOpenFeedback={() => setFeedbackOpen(true)}
           />
         </>
       )}

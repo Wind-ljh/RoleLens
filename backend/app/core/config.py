@@ -66,8 +66,14 @@ class Settings(BaseSettings):
     reranker_timeout_seconds: float = Field(
         default=10.0, alias="RERANKER_TIMEOUT_SECONDS"
     )
+    reranker_candidate_limit: int = Field(
+        default=30, ge=1, le=100, alias="RERANKER_CANDIDATE_LIMIT"
+    )
 
     # Commercialization Quota Light-Hooks
+    initial_user_credits: int = Field(
+        default=10, ge=0, alias="INITIAL_USER_CREDITS"
+    )
     free_daily_llm_quota: int = Field(default=20, alias="FREE_DAILY_LLM_QUOTA")
     paid_daily_llm_quota: int = Field(default=200, alias="PAID_DAILY_LLM_QUOTA")
     free_daily_advanced_quota: int = Field(

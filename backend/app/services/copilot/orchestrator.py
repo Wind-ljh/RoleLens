@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -16,6 +17,7 @@ from backend.app.core.config import Settings
 from backend.app.models.session import SearchSession
 from backend.app.models.user import UserProfile
 from backend.app.schemas.copilot import CopilotChatRequest, QuotaEventPayload
+from backend.app.services.analytics_service import record_ai_usage_safe
 from backend.app.services.copilot.llm_provider import (
     CopilotLLMAuthError,
     CopilotLLMError,
@@ -57,19 +59,26 @@ def resolve_action_pricing(
     req: CopilotChatRequest,
     existing_session: SearchSession | None = None,
 ) -> tuple[int, bool, bool]:
-    """Return `(cost_credits, is_advanced, count_daily_llm)` for an action."""
+    """Return `(cost_credits, is_advanced, count_daily_llm)` for an action.
+
+    Unified credit rules (free browse/recommend/evidence endpoints NEVER pass here):
+    - general_qa / search / job_diagnose / skill_gap / question_star: 1 credit/call
+    - mock_interview: 1 credit per 3-round session (round 1 only; rounds 2 & 3 = 0)
+    - cover_letter: 1 credit/call (eligible for daily free advanced trial)
+    - tailor_resume / interview_sprint: 2 credits/call (eligible for daily free advanced trial)
+    """
     if req.action_type == "search":
-        return (0, False, True)
+        return (1, False, True)
     if req.action_type == "job_diagnose":
-        return (1 if req.is_followup else 0, False, True)
+        return (1, False, True)
     if req.action_type == "tailor_resume":
         return (2, True, True)
     if req.action_type == "skill_gap":
-        return (1 if req.include_study_plan else 0, False, req.include_study_plan)
+        return (1, False, True)
     if req.action_type == "interview_sprint":
         return (2, True, True)
     if req.action_type == "question_star":
-        return (0, False, True)
+        return (1, False, True)
     if req.action_type == "mock_interview":
         state = (
             existing_session.mock_interview_state
@@ -88,8 +97,8 @@ def resolve_action_pricing(
     if req.action_type == "cover_letter":
         return (1, True, True)
     if req.action_type == "general_qa":
-        return (0, False, True)
-    return (0, False, True)
+        return (1, False, True)
+    return (1, False, True)
 
 
 def format_sse(event: str, data: dict[str, Any]) -> str:
@@ -132,6 +141,13 @@ async def stream_copilot_events(
     count_daily_llm: bool,
 ) -> AsyncIterator[str]:
     """Yield standardized SSE frames; guarantee ZERO charge on upstream failure/timeout."""
+    t0 = time.perf_counter()
+    usage_feature = (
+        "mock_interview"
+        if req.action_type == "mock_interview"
+        else ("job_match" if req.action_type == "job_diagnose" else "copilot_chat")
+    )
+    usage_user_id = user.user_id or user.id
     try:
         session = await load_or_create_session(db, user, req.session_id)
         stage_msg = _STAGE_LABELS.get(req.action_type, "正在处理你的请求...")
@@ -266,6 +282,14 @@ async def stream_copilot_events(
             )
             yield format_sse("quota", quota_payload.model_dump())
 
+        await record_ai_usage_safe(
+            db,
+            user_id=usage_user_id,
+            feature=usage_feature,
+            status="success",
+            latency_ms=int((time.perf_counter() - t0) * 1000),
+            action_detail=req.action_type,
+        )
         yield format_sse(
             "done",
             {
@@ -281,6 +305,14 @@ async def stream_copilot_events(
             exc.status_code,
             exc,
         )
+        await record_ai_usage_safe(
+            db,
+            user_id=usage_user_id,
+            feature=usage_feature,
+            status="error",
+            latency_ms=int((time.perf_counter() - t0) * 1000),
+            action_detail=req.action_type,
+        )
         yield format_sse(
             "error",
             {
@@ -295,6 +327,14 @@ async def stream_copilot_events(
             req.action_type,
             exc.model,
             exc.status_code,
+        )
+        await record_ai_usage_safe(
+            db,
+            user_id=usage_user_id,
+            feature=usage_feature,
+            status="error",
+            latency_ms=int((time.perf_counter() - t0) * 1000),
+            action_detail=req.action_type,
         )
         yield format_sse(
             "error",
@@ -312,6 +352,14 @@ async def stream_copilot_events(
             exc.status_code,
             type(exc).__name__,
             exc,
+        )
+        await record_ai_usage_safe(
+            db,
+            user_id=usage_user_id,
+            feature=usage_feature,
+            status="error",
+            latency_ms=int((time.perf_counter() - t0) * 1000),
+            action_detail=req.action_type,
         )
         yield format_sse(
             "error",
@@ -339,6 +387,14 @@ async def stream_copilot_events(
         yield format_sse("error", payload)
     except Exception:
         logger.exception("Copilot unexpected error: action_type=%s", req.action_type)
+        await record_ai_usage_safe(
+            db,
+            user_id=usage_user_id,
+            feature=usage_feature,
+            status="error",
+            latency_ms=int((time.perf_counter() - t0) * 1000),
+            action_detail=req.action_type,
+        )
         yield format_sse(
             "error",
             {
