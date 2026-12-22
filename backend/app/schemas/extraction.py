@@ -9,7 +9,7 @@ CRITICAL RED LINE:
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -110,6 +110,8 @@ class VerifiedStringRequirement(BaseModel):
     # Active filter value: ONLY populated when evidence.status == "verified" (Tier 1/2).
     # Tier 3 ("needs_review") and "unverified" MUST keep effective_value = None.
     effective_value: str | None
+    gate_status: Literal["verified", "unknown"] = "unknown"
+    gate_value: str = "unknown"
     source_chunk_id: str
     quote: str
     evidence: EvidenceVerification
@@ -118,6 +120,8 @@ class VerifiedStringRequirement(BaseModel):
 class VerifiedIntRequirement(BaseModel):
     raw_value: int
     effective_value: int | None
+    gate_status: Literal["verified", "unknown"] = "unknown"
+    gate_value: str = "unknown"
     source_chunk_id: str
     quote: str
     evidence: EvidenceVerification
@@ -142,3 +146,5 @@ class VerifiedJDExtractionResult(BaseModel):
     verified_count: int = 0
     needs_review_count: int = 0
     unverified_count: int = 0
+    degraded_hard_requirements: list[str] = Field(default_factory=list)
+    retry_history: list[dict[str, Any]] = Field(default_factory=list)

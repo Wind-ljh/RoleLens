@@ -20,6 +20,9 @@ data/raw_samples/*
 !data/raw_samples/.gitkeep
 data/uploads/
 data/indexes/
+data/backups/
+data/worker_resume_state.json
+tmp/
 
 # Frontend
 frontend/node_modules/
@@ -34,3 +37,6 @@ logs/
 Thumbs.db
 .idea/
 .vscode/
+
+# Figma Design Drafts
+design-draft/

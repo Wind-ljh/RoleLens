@@ -1,0 +1,31 @@
+{
+  "schema_version": "2.0.0",
+  "description": "外置来源可信度权重与前端中文展示名配置，用于数据质量分 Q 中的 R 分量及动态来源筛选。",
+  "default_weight": 0.65,
+  "sources": {
+    "ncss_national": 0.95,
+    "swu_cqbys": 0.95,
+    "cqu_cqbys": 0.95,
+    "swupl_cqbys": 0.95,
+    "cqnu_cqbys": 0.95,
+    "cqupt_cqbys": 0.95,
+    "whu_bysjy": 0.95,
+    "meituan_campus": 0.92,
+    "iguopin": 0.94,
+    "swu_ncss": 0.95,
+    "v2ex_jobs": 0.72
+  },
+  "source_labels": {
+    "ncss_national": "国家大学生就业服务平台",
+    "swu_cqbys": "西南大学校招网",
+    "cqu_cqbys": "重庆大学校招网",
+    "swupl_cqbys": "西南政法大学校招网",
+    "cqnu_cqbys": "重庆师范大学校招网",
+    "cqupt_cqbys": "重庆邮电大学校招网",
+    "whu_bysjy": "武汉大学校招网",
+    "meituan_campus": "美团校招官网",
+    "iguopin": "国聘央国企平台",
+    "swu_ncss": "SWU 实习分站",
+    "v2ex_jobs": "V2EX 酷工作"
+  }
+}

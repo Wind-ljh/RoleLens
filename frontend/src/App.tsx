@@ -1,279 +1,717 @@
-import { useEffect, useState } from "react";
-import type { HealthStatus, JobDetail, JobListItem, JobListResponse } from "./types";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  BrowserRouter,
+  Navigate,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+} from "react-router-dom";
+import { MotionConfig } from "framer-motion";
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "";
+import type {
+  AuthMeResponse,
+  AuthTokenResponse,
+  CopilotActionType,
+  QuotaEventPayload,
+  ResumeDetail,
+  ResumeSummary,
+  SearchContextPatch,
+  UserProfile,
+} from "@/types/api";
+import { api, setUnauthorizedHandler } from "@/lib/api";
+import {
+  clearAuthToken,
+  clearDeliveryContact,
+  loadAuthToken,
+  saveAuthToken,
+} from "@/lib/storage";
+import { ToastProvider } from "@/components/ui/toast";
+import { AppLayout } from "@/components/AppLayout";
+import { OnboardingFlow } from "@/components/OnboardingFlow";
+import { AuthPage } from "@/pages/AuthPage";
+import { JobFeedPage } from "@/pages/JobFeedPage";
+import { ResumeProfilePage } from "@/pages/ResumeProfilePage";
+import { InterviewHubPage } from "@/pages/InterviewHubPage";
+import { FavoritesPage } from "@/pages/FavoritesPage";
+import { AdminReviewPage } from "@/pages/AdminReviewPage";
+import { MatchEvidenceDrawer } from "@/components/MatchEvidenceDrawer";
+import { CompanyDetailDrawer } from "@/components/CompanyDetailDrawer";
+import { CopilotDrawer, type CopilotContext } from "@/components/CopilotDrawer";
+import { SubmitQuestionModal } from "@/components/SubmitQuestionModal";
+import { FeedbackModal } from "@/components/FeedbackModal";
+import { NewUserGuideModal } from "@/components/NewUserGuideModal";
 
-function formatDate(iso: string | null): string {
-  if (!iso) return "未知时间";
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("zh-CN", { hour12: false });
+type AuthStatus = "loading" | "authenticated" | "unauthenticated";
+
+function JobPilotShell() {
+  const navigate = useNavigate();
+  const location = useLocation();
+
+  const [authStatus, setAuthStatus] = useState<AuthStatus>("loading");
+  const [authUser, setAuthUser] = useState<AuthMeResponse | null>(null);
+  const [accountSessionKey, setAccountSessionKey] = useState<number>(0);
+
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [resumes, setResumes] = useState<ResumeSummary[]>([]);
+  const [activeResumeId, setActiveResumeId] = useState<string | null>(null);
+  const [totalJobsBadge, setTotalJobsBadge] = useState<number>(0);
+  const [favoritesCount, setFavoritesCount] = useState<number>(0);
+  const [adminPendingCount, setAdminPendingCount] = useState<number>(0);
+  const [creditsPulseKey, setCreditsPulseKey] = useState<number>(0);
+  const [interviewRefreshToken, setInterviewRefreshToken] = useState<number>(0);
+  const [matchingVersion, setMatchingVersion] = useState<number>(0);
+  const lastFeedMatchingVersionRef = useRef<number>(0);
+  const [feedFilterCommand, setFeedFilterCommand] = useState<{
+    patch: SearchContextPatch;
+    seq: number;
+  } | null>(null);
+  const copilotTriggerSeqRef = useRef<number>(1);
+
+  // Drawers & Modals state
+  const [evidenceOpen, setEvidenceOpen] = useState(false);
+  const [evidenceJobId, setEvidenceJobId] = useState<string | null>(null);
+  const [evidenceResumeId, setEvidenceResumeId] = useState<string | null>(null);
+  const [evidenceScrollToApply, setEvidenceScrollToApply] = useState(false);
+
+  const [companyOpen, setCompanyOpen] = useState(false);
+  const [companyTarget, setCompanyTarget] = useState<string | null>(null);
+
+  const [copilotOpen, setCopilotOpen] = useState(false);
+  const [copilotContext, setCopilotContext] = useState<CopilotContext>({});
+
+  const [submitQOpen, setSubmitQOpen] = useState(false);
+  const [submitQCompany, setSubmitQCompany] = useState<string>("");
+
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+
+  const resetAllAccountState = useCallback((clearCacheUserId?: string | null) => {
+    clearAuthToken();
+    if (clearCacheUserId) {
+      clearDeliveryContact(clearCacheUserId);
+    }
+    setAuthUser(null);
+    setProfile(null);
+    setResumes([]);
+    setActiveResumeId(null);
+    setTotalJobsBadge(0);
+    setFavoritesCount(0);
+    setAdminPendingCount(0);
+    setFeedFilterCommand(null);
+    setEvidenceOpen(false);
+    setEvidenceJobId(null);
+    setEvidenceResumeId(null);
+    setCompanyOpen(false);
+    setCompanyTarget(null);
+    setCopilotOpen(false);
+    setCopilotContext({});
+    setSubmitQOpen(false);
+    setGuideOpen(false);
+    setFeedbackOpen(false);
+    setMatchingVersion(0);
+    lastFeedMatchingVersionRef.current = 0;
+    setAccountSessionKey((k) => k + 1);
+  }, []);
+
+  const bumpMatchingVersion = useCallback((showFeedToast = true) => {
+    setMatchingVersion((v) => {
+      const next = v + 1;
+      if (!showFeedToast) {
+        lastFeedMatchingVersionRef.current = next;
+      }
+      return next;
+    });
+  }, []);
+
+  const refreshResumes = useCallback(async () => {
+    try {
+      const res = await api.listResumes();
+      setResumes(res.items);
+      const act = res.items.find((r) => r.is_active) ?? res.items[0] ?? null;
+      setActiveResumeId(act ? act.id : null);
+    } catch {
+      // Leave clean state when offline or empty
+    }
+  }, []);
+
+  // Register global 401 handler
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      resetAllAccountState(null);
+      setAuthStatus("unauthenticated");
+      navigate("/login", { replace: true });
+    });
+    return () => setUnauthorizedHandler(null);
+  }, [navigate, resetAllAccountState]);
+
+  // Bootstrap session from Access Token or silently restore via HttpOnly Refresh Cookie
+  useEffect(() => {
+    let cancelled = false;
+    async function bootstrap() {
+      let token = loadAuthToken();
+      if (!token) {
+        const refreshed = await api.refresh();
+        if (cancelled) return;
+        if (!refreshed) {
+          setAuthStatus("unauthenticated");
+          return;
+        }
+        token = refreshed.access_token;
+      }
+      try {
+        const [me, prof] = await Promise.all([api.authMe(), api.getProfile()]);
+        if (cancelled) return;
+        setAuthUser(me);
+        setProfile(prof);
+        await refreshResumes();
+        if (!cancelled) setAuthStatus("authenticated");
+      } catch {
+        if (cancelled) return;
+        resetAllAccountState(null);
+        setAuthStatus("unauthenticated");
+      }
+    }
+    void bootstrap();
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshResumes, resetAllAccountState]);
+
+  const handleAuthenticated = useCallback(
+    async (res: AuthTokenResponse) => {
+      saveAuthToken(res.access_token);
+      setAccountSessionKey((k) => k + 1);
+      setCopilotOpen(false);
+      setCopilotContext({});
+      setEvidenceOpen(false);
+      setCompanyOpen(false);
+      setResumes([]);
+      setActiveResumeId(null);
+      setFavoritesCount(0);
+      setAuthUser(res.user);
+
+      try {
+        const prof = await api.getProfile();
+        setProfile(prof);
+      } catch {
+        // Fallback minimal profile if transient error
+      }
+      await refreshResumes();
+      setAuthStatus("authenticated");
+      navigate(res.user.onboarding_completed ? "/" : "/onboarding", {
+        replace: true,
+      });
+    },
+    [navigate, refreshResumes],
+  );
+
+  const handleLogout = useCallback(() => {
+    const prevId = profile?.id ?? authUser?.id ?? null;
+    void api.logout().catch(() => {
+      // Non-blocking best-effort server revocation
+    });
+    resetAllAccountState(prevId);
+    setAuthStatus("unauthenticated");
+    navigate("/login", { replace: true });
+  }, [authUser?.id, navigate, profile?.id, resetAllAccountState]);
+
+  const handleProfileUpdated = useCallback((next: UserProfile) => {
+    setProfile(next);
+    setAuthUser((prev) =>
+      prev
+        ? {
+            ...prev,
+            onboarding_completed: next.onboarding_completed,
+            role: next.role ?? prev.role,
+            is_unlimited: next.is_unlimited ?? prev.is_unlimited,
+            credits: next.credits,
+            free_daily_advanced_remaining: next.free_daily_advanced_remaining,
+            daily_llm_calls: next.daily_llm_calls,
+            daily_quota_limit: next.daily_quota_limit,
+          }
+        : prev,
+    );
+  }, []);
+
+  const activeResumeLabel = (() => {
+    const found = resumes.find((r) => r.id === activeResumeId);
+    return found ? found.version_label || found.file_name : undefined;
+  })();
+
+  const handleSelectResume = useCallback(
+    async (resumeId: string) => {
+      await api.activateResume(resumeId);
+      setActiveResumeId(resumeId);
+      await refreshResumes();
+      bumpMatchingVersion(false);
+    },
+    [refreshResumes, bumpMatchingVersion],
+  );
+
+  const handleResumeUploaded = useCallback((uploaded: ResumeDetail) => {
+    const extractedRaw = (
+      uploaded.parsed_profile as { extracted_skills?: unknown } | null
+    )?.extracted_skills;
+    const skillsCount = Array.isArray(extractedRaw) ? extractedRaw.length : 0;
+
+    const summary: ResumeSummary = {
+      id: uploaded.id,
+      file_name: uploaded.file_name,
+      version_label: uploaded.version_label,
+      is_active: true,
+      skills_count: skillsCount,
+      created_at: uploaded.created_at,
+    };
+    setResumes((prev) => [
+      summary,
+      ...prev
+        .filter((r) => r.id !== uploaded.id)
+        .map((r) => ({ ...r, is_active: false })),
+    ]);
+    setActiveResumeId(uploaded.id);
+    bumpMatchingVersion(true);
+  }, [bumpMatchingVersion]);
+
+  const handleOpenEvidence = useCallback(
+    (jobId: string, resumeId: string | null, scrollToApply = false) => {
+      setCompanyOpen(false);
+      setEvidenceJobId(jobId);
+      setEvidenceResumeId(resumeId);
+      setEvidenceScrollToApply(scrollToApply);
+      setEvidenceOpen(true);
+    },
+    [],
+  );
+
+  const handleOpenCompany = useCallback((companyName: string) => {
+    setEvidenceOpen(false);
+    setCompanyTarget(companyName);
+    setCompanyOpen(true);
+  }, []);
+
+  const handleAskCopilot = useCallback(
+    (ctx: {
+      actionType?: CopilotActionType;
+      companyName?: string;
+      jobId?: string;
+      jobTitle?: string;
+      resumeId?: string | null;
+      questionId?: string;
+      questionText?: string;
+      searchPatch?: SearchContextPatch;
+      prompt?: string;
+      autoSend?: boolean;
+    }) => {
+      const nextSeq = copilotTriggerSeqRef.current + 1;
+      copilotTriggerSeqRef.current = nextSeq;
+      setCopilotContext({
+        actionType: ctx.actionType,
+        companyName: ctx.companyName,
+        jobId: ctx.jobId,
+        jobTitle: ctx.jobTitle,
+        resumeId: ctx.resumeId ?? activeResumeId,
+        questionId: ctx.questionId,
+        questionText: ctx.questionText,
+        searchPatch: ctx.searchPatch,
+        initialPrompt: ctx.prompt,
+        autoSend: ctx.autoSend,
+        triggerKey: nextSeq,
+      });
+      setCopilotOpen(true);
+    },
+    [activeResumeId],
+  );
+
+  const handleQuotaUpdated = useCallback((quota: QuotaEventPayload) => {
+    setProfile((prev) => {
+      if (!prev) return prev;
+      if (prev.credits !== quota.credits) {
+        setCreditsPulseKey((k) => k + 1);
+      }
+      return {
+        ...prev,
+        credits: quota.credits,
+        is_unlimited: quota.is_unlimited ?? prev.is_unlimited,
+        free_daily_advanced_remaining: quota.free_daily_advanced_remaining,
+        daily_llm_calls: quota.daily_llm_calls,
+        daily_quota_limit: quota.daily_quota_limit,
+        free_daily_basic_remaining:
+          quota.free_daily_basic_remaining ??
+          Math.max(0, quota.daily_quota_limit - quota.daily_llm_calls),
+        free_daily_basic_limit:
+          quota.free_daily_basic_limit ?? quota.daily_quota_limit,
+      };
+    });
+    setAuthUser((prev) =>
+      prev
+        ? {
+            ...prev,
+            credits: quota.credits,
+            free_daily_advanced_remaining: quota.free_daily_advanced_remaining,
+            daily_llm_calls: quota.daily_llm_calls,
+            daily_quota_limit: quota.daily_quota_limit,
+            free_daily_basic_remaining:
+              quota.free_daily_basic_remaining ??
+              Math.max(0, quota.daily_quota_limit - quota.daily_llm_calls),
+            free_daily_basic_limit:
+              quota.free_daily_basic_limit ?? quota.daily_quota_limit,
+          }
+        : prev,
+    );
+  }, []);
+
+  const handleApplySearchFilterPatch = useCallback(
+    (patch: SearchContextPatch) => {
+      setFeedFilterCommand((prev) => ({ patch, seq: (prev?.seq ?? 0) + 1 }));
+      if (location.pathname !== "/" && location.pathname !== "/jobs") {
+        navigate("/");
+      }
+    },
+    [location.pathname, navigate],
+  );
+
+  const handleOpenShareQuestion = useCallback((companyName?: string) => {
+    setSubmitQCompany(companyName ?? "");
+    setSubmitQOpen(true);
+  }, []);
+
+  const handleQuestionSubmitted = useCallback(
+    (payload: {
+      companyName: string;
+      currentCredits: number;
+      creditsAwarded: number;
+      remainingDailyRewards: number;
+    }) => {
+      setProfile((prev) =>
+        prev ? { ...prev, credits: payload.currentCredits } : prev,
+      );
+      if (payload.creditsAwarded > 0) {
+        setCreditsPulseKey((k) => k + 1);
+      }
+      api
+        .getProfile()
+        .then((p) => handleProfileUpdated(p))
+        .catch(() => {
+          // Non-blocking
+        });
+      setInterviewRefreshToken((t) => t + 1);
+    },
+    [handleProfileUpdated],
+  );
+
+  const handleGoToInterviews = useCallback(
+    (companyName: string) => {
+      navigate(`/interviews?company=${encodeURIComponent(companyName)}`);
+    },
+    [navigate],
+  );
+
+  const isAuthenticated = authStatus === "authenticated";
+  const isAdmin =
+    profile?.role === "admin" ||
+    authUser?.role === "admin" ||
+    Boolean(profile?.is_unlimited || authUser?.is_unlimited);
+  const onboardingCompleted = Boolean(
+    profile?.onboarding_completed ?? authUser?.onboarding_completed ?? false,
+  );
+
+  useEffect(() => {
+    if (!isAuthenticated || !isAdmin) {
+      setAdminPendingCount(0);
+      return;
+    }
+    let cancelled = false;
+    api
+      .getAdminPendingSummary()
+      .then((res) => {
+        if (!cancelled) setAdminPendingCount(res.total_pending);
+      })
+      .catch(() => {
+        // Non-blocking
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, isAdmin]);
+
+  if (authStatus === "loading") {
+    return (
+      <div className="min-h-screen bg-[#F7F8FA] flex items-center justify-center">
+        <div className="flex items-center gap-2.5 text-xs text-slate-500">
+          <span className="w-2.5 h-2.5 rounded-full bg-[#00E599] animate-pulse" />
+          <span>正在加载你的求职工作台…</span>
+        </div>
+      </div>
+    );
+  }
+
+  const requireWorkbench = (node: React.ReactNode) => {
+    if (!isAuthenticated) {
+      return <Navigate to="/login" replace />;
+    }
+    if (!onboardingCompleted) {
+      return <Navigate to="/onboarding" replace />;
+    }
+    return (
+      <AppLayout
+        profile={profile}
+        authUser={authUser}
+        totalJobsBadge={totalJobsBadge}
+        favoritesCount={favoritesCount}
+        adminPendingCount={adminPendingCount}
+        creditsPulseKey={creditsPulseKey}
+        onOpenGuide={() => setGuideOpen(true)}
+        onOpenFeedback={() => setFeedbackOpen(true)}
+        onLogout={handleLogout}
+      >
+        {node}
+      </AppLayout>
+    );
+  };
+
+  return (
+    <>
+      <Routes>
+        <Route
+          path="/login"
+          element={
+            isAuthenticated ? (
+              <Navigate to={onboardingCompleted ? "/" : "/onboarding"} replace />
+            ) : (
+              <AuthPage
+                initialMode="login"
+                onAuthenticated={(res) => void handleAuthenticated(res)}
+              />
+            )
+          }
+        />
+        <Route
+          path="/register"
+          element={
+            isAuthenticated ? (
+              <Navigate to={onboardingCompleted ? "/" : "/onboarding"} replace />
+            ) : (
+              <AuthPage
+                initialMode="register"
+                onAuthenticated={(res) => void handleAuthenticated(res)}
+              />
+            )
+          }
+        />
+        <Route
+          path="/onboarding"
+          element={
+            !isAuthenticated ? (
+              <Navigate to="/login" replace />
+            ) : (
+              <OnboardingFlow
+                key={`onboarding-${accountSessionKey}`}
+                profile={profile}
+                onProfileUpdated={handleProfileUpdated}
+                onResumeUploaded={handleResumeUploaded}
+              />
+            )
+          }
+        />
+        <Route
+          path="/"
+          element={requireWorkbench(
+            <JobFeedPage
+              key={`feed-rec-${accountSessionKey}`}
+              mode="recommended"
+              profile={profile}
+              resumes={resumes}
+              activeResumeId={activeResumeId}
+              onSelectResume={handleSelectResume}
+              onOpenEvidence={handleOpenEvidence}
+              onOpenCompany={handleOpenCompany}
+              onAskCopilot={handleAskCopilot}
+              onWaterlineLoaded={setTotalJobsBadge}
+              onFavoritesChanged={setFavoritesCount}
+              externalFilterCommand={feedFilterCommand}
+              matchingVersion={matchingVersion}
+              lastLoadedMatchingVersionRef={lastFeedMatchingVersionRef}
+            />,
+          )}
+        />
+        <Route
+          path="/jobs"
+          element={requireWorkbench(
+            <JobFeedPage
+              key={`feed-pub-${accountSessionKey}`}
+              mode="public"
+              profile={profile}
+              resumes={resumes}
+              activeResumeId={activeResumeId}
+              onSelectResume={handleSelectResume}
+              onOpenEvidence={handleOpenEvidence}
+              onOpenCompany={handleOpenCompany}
+              onAskCopilot={handleAskCopilot}
+              onWaterlineLoaded={setTotalJobsBadge}
+              onFavoritesChanged={setFavoritesCount}
+              externalFilterCommand={feedFilterCommand}
+              matchingVersion={matchingVersion}
+            />,
+          )}
+        />
+        <Route
+          path="/favorites"
+          element={requireWorkbench(
+            <FavoritesPage
+              key={`fav-${accountSessionKey}`}
+              onOpenEvidence={(jobId) =>
+                handleOpenEvidence(jobId, activeResumeId, false)
+              }
+              onOpenCompany={handleOpenCompany}
+              onCountLoaded={setFavoritesCount}
+            />,
+          )}
+        />
+        <Route
+          path="/resume"
+          element={requireWorkbench(
+            <ResumeProfilePage
+              key={`resume-${accountSessionKey}`}
+              profile={profile}
+              resumes={resumes}
+              activeResumeId={activeResumeId}
+              onRefreshResumes={refreshResumes}
+              onSelectResume={handleSelectResume}
+              onProfileUpdated={handleProfileUpdated}
+              onMatchingDataChanged={() => bumpMatchingVersion(true)}
+              onAskCopilot={handleAskCopilot}
+            />,
+          )}
+        />
+        <Route
+          path="/interviews"
+          element={requireWorkbench(
+            <InterviewHubPage
+              key={`interviews-${accountSessionKey}`}
+              refreshToken={interviewRefreshToken}
+              profile={profile}
+              activeResumeId={activeResumeId}
+              activeResumeLabel={activeResumeLabel}
+              onShareQuestion={handleOpenShareQuestion}
+              onAskCopilot={handleAskCopilot}
+            />,
+          )}
+        />
+        <Route
+          path="/admin"
+          element={<Navigate to={isAdmin ? "/admin/reviews" : "/"} replace />}
+        />
+        <Route
+          path="/admin/reviews"
+          element={
+            !isAuthenticated ? (
+              <Navigate to="/login" replace />
+            ) : !isAdmin ? (
+              <Navigate to="/" replace />
+            ) : (
+              requireWorkbench(
+                <AdminReviewPage
+                  key={`admin-reviews-${accountSessionKey}`}
+                  onPendingSummaryChanged={({ totalPending }) =>
+                    setAdminPendingCount(totalPending)
+                  }
+                />,
+              )
+            )
+          }
+        />
+        <Route
+          path="*"
+          element={
+            <Navigate
+              to={
+                !isAuthenticated
+                  ? "/login"
+                  : onboardingCompleted
+                    ? "/"
+                    : "/onboarding"
+              }
+              replace
+            />
+          }
+        />
+      </Routes>
+
+      {/* Floating Glass Drawers & Centered Modals */}
+      {isAuthenticated && (
+        <>
+          <MatchEvidenceDrawer
+            open={evidenceOpen}
+            jobId={evidenceJobId}
+            resumeId={evidenceResumeId}
+            matchingVersion={matchingVersion}
+            profile={profile}
+            scrollToApply={evidenceScrollToApply}
+            onClose={() => setEvidenceOpen(false)}
+            onOpenCompany={handleOpenCompany}
+            onAskCopilot={handleAskCopilot}
+          />
+
+          <CompanyDetailDrawer
+            open={companyOpen}
+            companyName={companyTarget}
+            onClose={() => setCompanyOpen(false)}
+            onOpenJob={(jobId) => handleOpenEvidence(jobId, activeResumeId, false)}
+            onGoToInterviews={handleGoToInterviews}
+            onShareQuestion={handleOpenShareQuestion}
+          />
+
+          <CopilotDrawer
+            key={`copilot-${accountSessionKey}`}
+            open={copilotOpen}
+            context={copilotContext}
+            activeResumeId={activeResumeId}
+            activeResumeLabel={activeResumeLabel}
+            profile={profile}
+            onClose={() => setCopilotOpen(false)}
+            onQuotaUpdated={handleQuotaUpdated}
+            onApplySearchFilterPatch={handleApplySearchFilterPatch}
+            onOpenJobEvidence={(jobId) => handleOpenEvidence(jobId, activeResumeId, false)}
+            onOpenShareQuestion={handleOpenShareQuestion}
+            onOpenFeedback={() => setFeedbackOpen(true)}
+          />
+
+          <SubmitQuestionModal
+            open={submitQOpen}
+            defaultCompanyName={submitQCompany}
+            onClose={() => setSubmitQOpen(false)}
+            onSubmitted={handleQuestionSubmitted}
+          />
+
+          <FeedbackModal
+            open={feedbackOpen}
+            pageContext={location.pathname}
+            onClose={() => setFeedbackOpen(false)}
+          />
+
+          <NewUserGuideModal
+            open={guideOpen}
+            onClose={() => setGuideOpen(false)}
+            onReplayOnboarding={() => {
+              setGuideOpen(false);
+              navigate("/onboarding");
+            }}
+          />
+        </>
+      )}
+    </>
+  );
 }
 
 export default function App() {
-  const [health, setHealth] = useState<HealthStatus | null>(null);
-  const [jobs, setJobs] = useState<JobListItem[]>([]);
-  const [total, setTotal] = useState(0);
-  const [page, setPage] = useState(1);
-  const [pageSize] = useState(15);
-  const [platform, setPlatform] = useState<string>("");
-  const [keyword, setKeyword] = useState<string>("");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [detail, setDetail] = useState<JobDetail | null>(null);
-  const [loadingList, setLoadingList] = useState(false);
-  const [loadingDetail, setLoadingDetail] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    fetch(`${API_BASE}/health`)
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`Health HTTP ${r.status}`))))
-      .then((data: HealthStatus) => setHealth(data))
-      .catch((err: Error) => setError(err.message));
-  }, []);
-
-  useEffect(() => {
-    setLoadingList(true);
-    setError(null);
-    const params = new URLSearchParams({
-      page: String(page),
-      page_size: String(pageSize),
-    });
-    if (platform) params.set("source_platform", platform);
-    if (keyword.trim()) params.set("keyword", keyword.trim());
-
-    fetch(`${API_BASE}/api/jobs?${params.toString()}`)
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`Jobs HTTP ${r.status}`))))
-      .then((data: JobListResponse) => {
-        setJobs(data.items);
-        setTotal(data.total);
-        if (data.items.length > 0 && !selectedId) {
-          setSelectedId(data.items[0].id);
-        }
-      })
-      .catch((err: Error) => setError(err.message))
-      .finally(() => setLoadingList(false));
-  }, [page, pageSize, platform, keyword]);
-
-  useEffect(() => {
-    if (!selectedId) {
-      setDetail(null);
-      return;
-    }
-    setLoadingDetail(true);
-    fetch(`${API_BASE}/api/jobs/${selectedId}`)
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`Detail HTTP ${r.status}`))))
-      .then((data: JobDetail) => setDetail(data))
-      .catch((err: Error) => setError(err.message))
-      .finally(() => setLoadingDetail(false));
-  }, [selectedId]);
-
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
-
   return (
-    <div className="min-h-screen flex flex-col">
-      <header className="bg-white border-b border-slate-200 px-6 py-3 flex items-center justify-between">
-        <div>
-          <h1 className="text-lg font-semibold text-slate-900">
-            JobPilot 真实样本端到端验证页 (Stage 2)
-          </h1>
-          <p className="text-xs text-slate-500">
-            通用多对多数据底座 · 严格保留未抽取 NULL 字段 · PostgreSQL 16 + pgvector
-          </p>
-        </div>
-        <div className="text-xs flex items-center gap-3">
-          {health ? (
-            <span className="px-2.5 py-1 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
-              DB: {health.database} | pgvector: {health.pgvector_enabled ? "已启用" : "未启用"}
-            </span>
-          ) : (
-            <span className="px-2.5 py-1 rounded bg-amber-50 text-amber-700 border border-amber-200">
-              正在检查后端状态...
-            </span>
-          )}
-        </div>
-      </header>
-
-      <div className="bg-white border-b border-slate-200 px-6 py-2.5 flex flex-wrap items-center gap-3 text-sm">
-        <div className="flex items-center gap-1.5">
-          {[
-            { label: "全部来源", value: "" },
-            { label: "西南大学校招 (swu_cqbys)", value: "swu_cqbys" },
-            { label: "V2EX 酷工作 (v2ex_jobs)", value: "v2ex_jobs" },
-          ].map((tab) => (
-            <button
-              key={tab.value}
-              type="button"
-              onClick={() => {
-                setPlatform(tab.value);
-                setPage(1);
-                setSelectedId(null);
-              }}
-              className={`px-3 py-1 rounded border text-xs ${
-                platform === tab.value
-                  ? "bg-slate-900 text-white border-slate-900"
-                  : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-
-        <input
-          type="text"
-          value={keyword}
-          onChange={(e) => {
-            setKeyword(e.target.value);
-            setPage(1);
-          }}
-          placeholder="按标题关键字过滤..."
-          className="border border-slate-300 rounded px-2.5 py-1 text-xs w-56"
-        />
-
-        <span className="text-xs text-slate-500 ml-auto">
-          共 <strong>{total}</strong> 条记录（第 {page}/{totalPages} 页）
-        </span>
-      </div>
-
-      {error && (
-        <div className="mx-6 mt-3 p-3 rounded bg-red-50 border border-red-200 text-xs text-red-700">
-          请求异常：{error}
-        </div>
-      )}
-
-      <main className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-4 p-6">
-        <section className="lg:col-span-5 bg-white border border-slate-200 rounded flex flex-col">
-          <div className="divide-y divide-slate-100 flex-1 overflow-y-auto max-h-[72vh]">
-            {loadingList ? (
-              <div className="p-6 text-xs text-slate-500">加载列表中...</div>
-            ) : jobs.length === 0 ? (
-              <div className="p-6 text-xs text-slate-500">暂无匹配记录</div>
-            ) : (
-              jobs.map((job) => (
-                <button
-                  key={job.id}
-                  type="button"
-                  onClick={() => setSelectedId(job.id)}
-                  className={`w-full text-left p-3.5 hover:bg-slate-50 transition ${
-                    selectedId === job.id ? "bg-slate-100 border-l-4 border-l-slate-900" : ""
-                  }`}
-                >
-                  <div className="font-medium text-sm text-slate-900 line-clamp-2">
-                    {job.title}
-                  </div>
-                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
-                    <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-800">
-                      {job.source_platforms.join(", ") || "unlinked"}
-                    </span>
-                    <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700">
-                      {job.source_type}
-                    </span>
-                    <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700">
-                      抽取状态: {job.extraction_status}
-                    </span>
-                    <span className="ml-auto text-slate-400">
-                      {formatDate(job.published_at)}
-                    </span>
-                  </div>
-                </button>
-              ))
-            )}
-          </div>
-
-          <div className="border-t border-slate-200 px-4 py-2.5 flex items-center justify-between text-xs">
-            <button
-              type="button"
-              disabled={page <= 1}
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
-              className="px-2.5 py-1 border border-slate-300 rounded disabled:opacity-40"
-            >
-              上一页
-            </button>
-            <span>
-              Page {page} / {totalPages}
-            </span>
-            <button
-              type="button"
-              disabled={page >= totalPages}
-              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-              className="px-2.5 py-1 border border-slate-300 rounded disabled:opacity-40"
-            >
-              下一页
-            </button>
-          </div>
-        </section>
-
-        <section className="lg:col-span-7 bg-white border border-slate-200 rounded p-5 max-h-[78vh] overflow-y-auto">
-          {loadingDetail ? (
-            <div className="text-xs text-slate-500">正在加载详情...</div>
-          ) : !detail ? (
-            <div className="text-xs text-slate-500">点击左侧任意记录查看正文详情与关联来源</div>
-          ) : (
-            <div className="space-y-4">
-              <div>
-                <h2 className="text-base font-semibold text-slate-900">{detail.title}</h2>
-                <div className="mt-2 grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs bg-slate-50 p-3 rounded border border-slate-200">
-                  <div>
-                    <span className="text-slate-400 block">企业名称</span>
-                    <span>{detail.company_name ?? "NULL (待抽取)"}</span>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 block">城市</span>
-                    <span>{detail.city ?? "NULL (待抽取)"}</span>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 block">岗位分类</span>
-                    <span>{detail.category ?? "NULL (待抽取)"}</span>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 block">原始薪资</span>
-                    <span>{detail.salary_raw ?? "NULL (待抽取)"}</span>
-                  </div>
-                </div>
-              </div>
-
-              <div>
-                <h3 className="text-xs font-semibold text-slate-700 mb-1.5">
-                  关联来源列表 (job_source_links: {detail.sources.length})
-                </h3>
-                <div className="space-y-1.5">
-                  {detail.sources.map((src) => (
-                    <div
-                      key={src.source_id}
-                      className="text-xs p-2.5 rounded border border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2"
-                    >
-                      <div>
-                        <span className="font-medium text-slate-800">
-                          [{src.source_platform} / {src.source_channel}]
-                        </span>{" "}
-                        <span className="text-slate-500">
-                          ext_id={src.external_job_id} | hash={src.content_hash.slice(0, 12)}...
-                        </span>
-                      </div>
-                      <a
-                        href={src.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-blue-600 hover:underline"
-                      >
-                        查看原始链接 ↗
-                      </a>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <h3 className="text-xs font-semibold text-slate-700 mb-1.5">
-                  清洗后正文 (description_clean)
-                </h3>
-                <pre className="whitespace-pre-wrap break-words text-xs leading-relaxed bg-slate-50 p-4 rounded border border-slate-200 font-sans text-slate-800">
-                  {detail.description_clean}
-                </pre>
-              </div>
-            </div>
-          )}
-        </section>
-      </main>
-    </div>
+    <MotionConfig reducedMotion="user">
+      <BrowserRouter>
+        <ToastProvider>
+          <JobPilotShell />
+        </ToastProvider>
+      </BrowserRouter>
+    </MotionConfig>
   );
 }

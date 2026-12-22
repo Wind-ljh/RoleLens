@@ -1,0 +1,442 @@
+"""Offline tests for Qwen3-8B dual-space upgrade & cost/latency defenses:
+1. Two-layer caching (QueryVectorCache + RecommendationResultCache Top-50),
+   pagination slicing reuse, automatic invalidation on resume edit or job corpus update.
+2. Compact Reranker JD truncation (`build_compact_reranker_doc` <= 480 chars,
+   retaining title/city/degree/core responsibility & requirement excerpts).
+3. Dual-space vector isolation (`BAAI/bge-m3` vs `Qwen/Qwen3-Embedding-8B` never mixed).
+4. Unauthenticated guest skip guard (0 Reranker & 0 Embedding calls on `GET /api/jobs`
+   and unauthenticated `POST /api/recommendations`).
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Generator, Sequence
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+from pgvector.sqlalchemy import Vector
+from sqlalchemy import StaticPool, create_engine
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.orm import Session, sessionmaker
+
+from backend.app.api.recommendations import get_reranker_provider
+from backend.app.api.resumes import get_resume_embedding_provider
+from backend.app.core.database import Base, get_db_session
+from backend.app.main import app
+from backend.app.models.job import Job, JobEmbedding
+from backend.app.models.resume import Resume, ResumeEmbedding
+from backend.app.models.user import UserProfile
+from backend.app.services.rec_cache import clear_all_recommendation_caches
+from backend.app.services.recommender import (
+    _calibrate_embedding_cosine,
+    compute_job_match_breakdown,
+)
+from backend.app.services.reranker import (
+    DEFAULT_RERANKER_MAX_CHARS,
+    RerankScore,
+    build_compact_reranker_doc,
+)
+from backend.app.services.retriever import BM25IndexManager, get_bm25_manager
+
+
+@compiles(JSONB, "sqlite")
+def _compile_jsonb_sqlite(_type: Any, _compiler: Any, **_kw: Any) -> str:
+    return "JSON"
+
+
+@compiles(Vector, "sqlite")
+def _compile_vector_sqlite(_type: Any, _compiler: Any, **_kw: Any) -> str:
+    return "TEXT"
+
+
+class _AsyncSqliteAdapter:
+    def __init__(self, sync_session: Session) -> None:
+        self._sync = sync_session
+
+    def add(self, instance: object) -> None:
+        self._sync.add(instance)
+
+    async def execute(self, statement: Any, *args: Any, **kwargs: Any) -> Any:
+        return self._sync.execute(statement, *args, **kwargs)
+
+    async def get(self, entity: Any, ident: Any) -> Any:
+        return self._sync.get(entity, ident)
+
+    async def flush(self) -> None:
+        self._sync.flush()
+
+    async def commit(self) -> None:
+        self._sync.commit()
+
+    async def rollback(self) -> None:
+        self._sync.rollback()
+
+
+def _unit_vec(idx: int) -> list[float]:
+    v = [0.0] * 1024
+    v[idx % 1024] = 1.0
+    return v
+
+
+class _CountingEmbedder:
+    model = "Qwen/Qwen3-Embedding-8B"
+
+    def __init__(self) -> None:
+        self.query_calls = 0
+        self.doc_calls = 0
+
+    def embed_query(self, query: str) -> list[float]:
+        del query
+        self.query_calls += 1
+        return _unit_vec(0)
+
+    def embed_texts(self, texts: Sequence[str]) -> list[list[float]]:
+        self.doc_calls += len(texts)
+        return [_unit_vec(0) for _ in texts]
+
+
+class _CountingReranker:
+    model = "Qwen/Qwen3-Reranker-8B"
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.last_docs: list[str] = []
+
+    async def rerank(
+        self,
+        query: str,
+        documents: Sequence[str],
+        *,
+        top_n: int | None = None,
+    ) -> list[RerankScore]:
+        del query, top_n
+        self.calls += 1
+        self.last_docs = list(documents)
+        return [
+            RerankScore(index=i, relevance_score=max(0.01, 0.95 - i * 0.1))
+            for i in range(len(documents))
+        ]
+
+
+@pytest.fixture()
+def qwen3_env() -> Generator[dict[str, Any], None, None]:
+    clear_all_recommendation_caches()
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    SessionLocal = sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)
+    bm25_mgr = BM25IndexManager()
+    emb = _CountingEmbedder()
+    rr = _CountingReranker()
+
+    async def _override_db():
+        with SessionLocal() as s:
+            yield _AsyncSqliteAdapter(s)
+
+    app.dependency_overrides[get_db_session] = _override_db
+    app.dependency_overrides[get_bm25_manager] = lambda: bm25_mgr
+    app.dependency_overrides[get_resume_embedding_provider] = lambda: emb
+    app.dependency_overrides[get_reranker_provider] = lambda: rr
+
+    try:
+        with TestClient(app) as client:
+            yield {
+                "client": client,
+                "SessionLocal": SessionLocal,
+                "embedder": emb,
+                "reranker": rr,
+            }
+    finally:
+        app.dependency_overrides.clear()
+        clear_all_recommendation_caches()
+        engine.dispose()
+
+
+def test_compact_reranker_doc_truncation_keeps_core_sections() -> None:
+    boilerplate = "学校历史悠久，校园风光秀丽，现有教职工三千余人。" * 120
+    core_duty = "岗位职责：负责 Python FastAPI 微服务与 LangGraph 智能体系统研发。"
+    core_req = "任职要求：2027届本科及以上学历，熟悉 PostgreSQL 与 Docker。"
+    long_job = Job(
+        title="AI 应用后端工程师",
+        company_name="示例高校科技研究院",
+        city="重庆",
+        degree_requirement="本科及以上",
+        description_clean=f"{boilerplate}\n{core_duty}\n{core_req}",
+        description_chunks=[
+            {"chunk_id": "c1", "text": boilerplate},
+            {"chunk_id": "c2", "text": core_duty},
+            {"chunk_id": "c3", "text": core_req},
+        ],
+    )
+    compact = build_compact_reranker_doc(long_job)
+    assert len(compact) <= DEFAULT_RERANKER_MAX_CHARS
+    assert "AI 应用后端工程师" in compact
+    assert "重庆" in compact
+    assert "本科及以上" in compact
+    assert "Python FastAPI" in compact
+    assert "PostgreSQL" in compact
+
+    # Regression: standalone heading chunks ("岗位职责：") must pull subsequent bullet chunks
+    heading_split_job = Job(
+        title="AI Agent 开发工程师",
+        company_name="星辰科技",
+        city="北京",
+        degree_requirement="本科及以上",
+        description_clean="岗位职责：\n1. 设计多智能体工作流。\n任职要求：\n熟悉 LangGraph 与 FastAPI。",
+        description_chunks=[
+            {"chunk_id": "c1", "text": "公司简介：一家专注人工智能的企业。"},
+            {"chunk_id": "c2", "text": "岗位职责："},
+            {"chunk_id": "c3", "text": "1. 设计多智能体工作流与 RAG 检索系统。"},
+            {"chunk_id": "c4", "text": "任职要求："},
+            {"chunk_id": "c5", "text": "熟悉 LangGraph、Python 与 FastAPI。"},
+        ],
+    )
+    compact_split = build_compact_reranker_doc(heading_split_job)
+    assert len(compact_split) <= DEFAULT_RERANKER_MAX_CHARS
+    assert "多智能体工作流" in compact_split
+    assert "LangGraph" in compact_split
+
+
+def test_dual_space_vector_isolation_and_calibration() -> None:
+    # Calibration check: Qwen3-8B pos=0.520 must calibrate clearly higher than neg=0.431
+    assert _calibrate_embedding_cosine(0.520, "Qwen/Qwen3-Embedding-8B") > (
+        _calibrate_embedding_cosine(0.431, "Qwen/Qwen3-Embedding-8B") + 0.12
+    )
+
+    user = UserProfile(
+        id=uuid.uuid4(),
+        username="dual_space_u",
+        education_level="本科",
+        target_categories=["tech_rd"],
+    )
+    resume = Resume(
+        id=uuid.uuid4(),
+        user_id=user.id,
+        file_name="cv.pdf",
+        file_type="pdf",
+        file_hash="hash_ds",
+        major="计算机科学与技术",
+        resume_chunks=[{"chunk_id": "r1", "section": "skills", "text": "Python FastAPI"}],
+        parsed_profile={"extracted_skills": ["Python", "FastAPI"]},
+    )
+    # Give resume vector in Qwen3-8B space = unit_vec(0)
+    resume.embeddings = [
+        ResumeEmbedding(
+            resume_id=resume.id,
+            chunk_id="outbound_summary",
+            model_name="Qwen/Qwen3-Embedding-8B",
+            embedding=_unit_vec(0),
+        )
+    ]
+
+    # Job has orthogonal vector in Qwen3-8B (unit_vec(1)) and identical in BGE-M3 (unit_vec(0))
+    job = Job(
+        id=uuid.uuid4(),
+        title="后端开发工程师",
+        category="tech_rd",
+        description_clean="Python FastAPI",
+        source_type="single_job",
+        extraction_status="extracted",
+        is_active=True,
+    )
+    job.job_skills = []
+    job.embeddings = [
+        JobEmbedding(
+            job_id=job.id,
+            embedding_type="full",
+            chunk_id="full",
+            chunk_text="Python FastAPI",
+            model_name="BAAI/bge-m3",
+            embedding=_unit_vec(0),
+        ),
+        JobEmbedding(
+            job_id=job.id,
+            embedding_type="full",
+            chunk_id="full",
+            chunk_text="Python FastAPI",
+            model_name="Qwen/Qwen3-Embedding-8B",
+            embedding=_unit_vec(1),
+        ),
+    ]
+
+    bd_qwen, _, _, _ = compute_job_match_breakdown(
+        job=job,
+        resume=resume,
+        user=user,
+        active_embedding_model="Qwen/Qwen3-Embedding-8B",
+    )
+    # Must ONLY read Qwen3-8B orthogonal vector (sim=0.0 -> low s_semantic), NOT leak BGE-M3 (sim=1.0)!
+    assert bd_qwen.s_semantic < 0.25
+
+
+def test_two_layer_cache_pagination_invalidation_and_guest_skip(
+    qwen3_env: dict[str, Any],
+) -> None:
+    client: TestClient = qwen3_env["client"]
+    SessionLocal = qwen3_env["SessionLocal"]
+    emb: _CountingEmbedder = qwen3_env["embedder"]
+    rr: _CountingReranker = qwen3_env["reranker"]
+
+    long_tail = "通用校园公告背景介绍内容。" * 150
+    with SessionLocal() as s:
+        user = UserProfile(
+            username="demo_student",
+            education_level="本科",
+            graduation_cohort="2027届",
+            target_categories=["tech_rd"],
+            target_cities=["重庆"],
+        )
+        s.add(user)
+        s.flush()
+
+        resume = Resume(
+            user_id=user.id,
+            file_name="cv_cache.pdf",
+            file_type="pdf",
+            file_hash="hash_cache_1",
+            major="计算机科学与技术",
+            graduation_cohort="2027届",
+            resume_chunks=[{"chunk_id": "r1", "section": "skills", "text": "Python FastAPI LangGraph"}],
+            parsed_profile={"extracted_skills": ["Python", "FastAPI", "LangGraph"]},
+        )
+        s.add(resume)
+        s.flush()
+
+        jobs = []
+        for idx in range(3):
+            j = Job(
+                title=f"AI 后端研发岗位 {idx + 1}",
+                company_name=f"科技公司 {idx + 1}",
+                city="重庆",
+                category="tech_rd",
+                degree_requirement="本科及以上",
+                source_type="single_job",
+                extraction_status="extracted",
+                description_clean=f"{long_tail}\n岗位职责：负责 Python FastAPI 开发。",
+                description_chunks=[
+                    {"chunk_id": "c1", "text": long_tail},
+                    {"chunk_id": "c2", "text": "岗位职责：负责 Python FastAPI 开发。"},
+                ],
+                is_active=True,
+                updated_at=datetime.now(timezone.utc),
+            )
+            s.add(j)
+            s.flush()
+            s.add(
+                JobEmbedding(
+                    job_id=j.id,
+                    embedding_type="full",
+                    chunk_id="full",
+                    chunk_text=j.title,
+                    model_name="Qwen/Qwen3-Embedding-8B",
+                    embedding=_unit_vec(0),
+                )
+            )
+            jobs.append(j)
+        s.commit()
+        user_id = str(user.id)
+        resume_id = str(resume.id)
+
+    # 1. Unauthenticated guest requests MUST trigger 0 Reranker & 0 Embedding calls
+    assert client.get("/api/jobs").status_code == 200
+    r_guest = client.post("/api/recommendations", json={"resume_id": resume_id, "top_k": 2})
+    assert r_guest.status_code == 200
+    assert r_guest.json()["reranker_used"] is False
+    assert rr.calls == 0
+    assert emb.query_calls == 0
+
+    clear_all_recommendation_caches()
+    headers = {"X-User-Id": user_id}
+
+    # 2. Cold authenticated request: calls embed_query=1, rerank=1, docs truncated <= 480 chars
+    r_cold = client.post(
+        "/api/recommendations",
+        json={"resume_id": resume_id, "top_k": 2, "offset": 0},
+        headers=headers,
+    )
+    assert r_cold.status_code == 200
+    b_cold = r_cold.json()
+    assert b_cold["cache_hit"] is False
+    assert b_cold["reranker_used"] is True
+    assert len(b_cold["primary_items"]) == 2
+    assert emb.query_calls == 1
+    assert rr.calls == 1
+    assert all(len(doc) <= DEFAULT_RERANKER_MAX_CHARS for doc in rr.last_docs)
+
+    # 3. Repeat identical request: hits cache (0 extra Embedding/Reranker calls)
+    r_warm = client.post(
+        "/api/recommendations",
+        json={"resume_id": resume_id, "top_k": 2, "offset": 0},
+        headers=headers,
+    )
+    assert r_warm.status_code == 200
+    assert r_warm.json()["cache_hit"] is True
+    assert emb.query_calls == 1
+    assert rr.calls == 1
+
+    # 4. Pagination slice reuse (`offset=2, top_k=2`) -> still cache_hit=True & returns 3rd item!
+    r_page2 = client.post(
+        "/api/recommendations",
+        json={"resume_id": resume_id, "top_k": 2, "offset": 2},
+        headers=headers,
+    )
+    assert r_page2.status_code == 200
+    b_page2 = r_page2.json()
+    assert b_page2["cache_hit"] is True
+    assert len(b_page2["primary_items"]) == 1
+    assert emb.query_calls == 1
+    assert rr.calls == 1
+
+    # 5. Resume content update invalidates BOTH caches -> re-embeds & re-reranks
+    with SessionLocal() as s:
+        res_row = s.get(Resume, uuid.UUID(resume_id))
+        assert res_row is not None
+        res_row.resume_chunks = [
+            {"chunk_id": "r1", "section": "skills", "text": "Python FastAPI Docker Kubernetes"}
+        ]
+        # Mirror PATCH /api/resumes/{id}: clear stale stored embeddings on content edit
+        s.query(ResumeEmbedding).filter(ResumeEmbedding.resume_id == res_row.id).delete()
+        s.commit()
+
+    r_after_resume = client.post(
+        "/api/recommendations",
+        json={"resume_id": resume_id, "top_k": 2, "offset": 0},
+        headers=headers,
+    )
+    assert r_after_resume.status_code == 200
+    assert r_after_resume.json()["cache_hit"] is False
+    assert emb.query_calls == 2
+    assert rr.calls == 2
+
+    # 6. Job corpus update invalidates result cache (QueryVectorCache still hits!)
+    with SessionLocal() as s:
+        new_j = Job(
+            title="新增 AI 系统工程师",
+            company_name="新公司",
+            city="重庆",
+            category="tech_rd",
+            source_type="single_job",
+            extraction_status="extracted",
+            description_clean="岗位职责：Python 系统开发",
+            is_active=True,
+            updated_at=datetime.now(timezone.utc) + timedelta(seconds=5),
+        )
+        s.add(new_j)
+        s.commit()
+
+    r_after_job = client.post(
+        "/api/recommendations",
+        json={"resume_id": resume_id, "top_k": 2, "offset": 0},
+        headers=headers,
+    )
+    assert r_after_job.status_code == 200
+    assert r_after_job.json()["cache_hit"] is False
+    assert emb.query_calls == 2  # Query vector cache STILL hit!
+    assert rr.calls == 3  # Result cache invalidated & reranked!

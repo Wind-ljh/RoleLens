@@ -10,6 +10,7 @@ from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     Boolean,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -52,6 +53,9 @@ class SourceCheckpoint(Base):
         DateTime(timezone=True), nullable=True
     )
     last_run_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_success_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
     last_status: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -97,6 +101,7 @@ class Job(Base):
     salary_raw: Mapped[str | None] = mapped_column(String(128), nullable=True)
     salary_min: Mapped[int | None] = mapped_column(Integer, nullable=True)
     salary_max: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    quality_score: Mapped[float | None] = mapped_column(Float, nullable=True)
 
     description_clean: Mapped[str] = mapped_column(Text, nullable=False)
     description_chunks: Mapped[list[dict[str, Any]] | None] = mapped_column(
@@ -110,6 +115,9 @@ class Job(Base):
         Boolean, nullable=False, default=True, server_default=text("true")
     )
     published_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_verified_active_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
@@ -245,15 +253,16 @@ class JobVersion(Base):
 
 
 class JobEmbedding(Base):
-    """1024-dimensional dense vector index (BAAI/bge-m3) for job chunks."""
+    """1024-dimensional dense vector index (BAAI/bge-m3) for job representations."""
 
     __tablename__ = "job_embeddings"
     __table_args__ = (
         UniqueConstraint(
             "job_id",
+            "embedding_type",
             "chunk_id",
             "model_name",
-            name="uq_job_embeddings_job_chunk_model",
+            name="uq_job_embeddings_job_type_chunk_model",
         ),
         Index("ix_job_embeddings_job_id", "job_id"),
     )
@@ -265,6 +274,9 @@ class JobEmbedding(Base):
         UUID(as_uuid=True),
         ForeignKey("jobs.id", ondelete="CASCADE"),
         nullable=False,
+    )
+    embedding_type: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="full", server_default=text("'full'")
     )
     chunk_id: Mapped[str] = mapped_column(String(64), nullable=False, default="full")
     chunk_text: Mapped[str] = mapped_column(Text, nullable=False)

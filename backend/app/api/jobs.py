@@ -17,6 +17,15 @@ from backend.app.schemas.job import (
     JobListResponse,
     LinkedSourceItem,
 )
+from backend.app.services.apply_channels import extract_apply_channels
+from backend.app.services.freshness import (
+    compute_staleness_fields,
+    effective_published_at_expr,
+    ensure_utc,
+    resolve_effective_published_at,
+    utc_cutoff_for_days,
+)
+from backend.app.services.recommender import expand_category_filter
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
 
@@ -32,8 +41,17 @@ async def list_jobs(
         default=None,
         description="Filter by source_type (single_job, campus_announcement)",
     ),
+    category: str | None = Query(
+        default=None,
+        description="Filter by all-major job category code (supports legacy aliases)",
+    ),
     keyword: str | None = Query(
         default=None, description="Optional title substring filter"
+    ),
+    published_within_days: int | None = Query(
+        default=None,
+        ge=1,
+        description="Only return jobs whose effective published_at is within the last N days (UTC); excludes null published_at",
     ),
     db: AsyncSession = Depends(get_db_session),
 ) -> JobListResponse:
@@ -41,6 +59,9 @@ async def list_jobs(
 
     if source_type:
         stmt = stmt.where(Job.source_type == source_type)
+
+    if category and category.strip():
+        stmt = stmt.where(Job.category.in_(expand_category_filter(category.strip())))
 
     if keyword and keyword.strip():
         stmt = stmt.where(Job.title.ilike(f"%{keyword.strip()}%"))
@@ -57,14 +78,20 @@ async def list_jobs(
         )
         stmt = stmt.where(exists_subq)
 
-    count_stmt = select(func.count()).select_from(stmt.subquery())
+    eff_pub_expr = effective_published_at_expr()
+    if published_within_days is not None:
+        cutoff_utc = utc_cutoff_for_days(published_within_days)
+        stmt = stmt.where(eff_pub_expr.is_not(None), eff_pub_expr >= cutoff_utc)
+
+    filtered_subq = stmt.subquery()
+    count_stmt = select(func.count(func.distinct(filtered_subq.c.id)))
     total = (await db.execute(count_stmt)).scalar_one()
 
     paged_stmt = (
         stmt.options(
             selectinload(Job.source_links).selectinload(JobSourceLink.source)
         )
-        .order_by(Job.published_at.desc().nullslast(), Job.created_at.desc())
+        .order_by(eff_pub_expr.desc().nullslast(), Job.created_at.desc())
         .offset((page - 1) * page_size)
         .limit(page_size)
     )
@@ -84,6 +111,9 @@ async def list_jobs(
                 if lnk.source.source_platform not in platforms:
                     platforms.append(lnk.source.source_platform)
 
+        eff_pub = resolve_effective_published_at(job)
+        pub_utc, days_since, is_stale = compute_staleness_fields(eff_pub)
+
         items.append(
             JobListItem(
                 id=job.id,
@@ -94,7 +124,9 @@ async def list_jobs(
                 source_type=job.source_type,
                 extraction_status=job.extraction_status,
                 salary_raw=job.salary_raw,
-                published_at=job.published_at,
+                published_at=pub_utc,
+                days_since_published=days_since,
+                is_potentially_stale=is_stale,
                 created_at=job.created_at,
                 source_platforms=platforms,
                 primary_source_url=primary_url,
@@ -135,13 +167,21 @@ async def get_job_detail(
             url=lnk.source.url,
             raw_title=lnk.source.raw_title,
             content_hash=lnk.source.content_hash,
-            published_at=lnk.source.published_at,
+            published_at=ensure_utc(lnk.source.published_at),
             fetched_at=lnk.source.fetched_at,
             is_primary=lnk.is_primary,
         )
         for lnk in ordered_links
         if lnk.source is not None
     ]
+
+    eff_pub = resolve_effective_published_at(job)
+    pub_utc, days_since, is_stale = compute_staleness_fields(eff_pub)
+    apply_channels = extract_apply_channels(
+        description_clean=job.description_clean,
+        description_chunks=job.description_chunks,
+        source_urls=[s.url for s in sources],
+    )
 
     return JobDetailResponse(
         id=job.id,
@@ -160,8 +200,11 @@ async def get_job_detail(
         salary_max=job.salary_max,
         description_clean=job.description_clean,
         description_chunks=job.description_chunks,
-        published_at=job.published_at,
+        published_at=pub_utc,
+        days_since_published=days_since,
+        is_potentially_stale=is_stale,
         created_at=job.created_at,
         updated_at=job.updated_at,
         sources=sources,
+        apply_channels=apply_channels,
     )

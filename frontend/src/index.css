@@ -1,3 +1,139 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+/* shadcn/ui design tokens — 职镜 RoleLens theme (Jobright mint × Linear grayscale) */
+@layer base {
+  :root {
+    --background: 220 20% 97.6%; /* #F7F8FA canvas */
+    --foreground: 222 47% 11%;
+    --card: 0 0% 100%;
+    --card-foreground: 222 47% 11%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 222 47% 11%;
+    --primary: 160 100% 45%; /* #00E599 */
+    --primary-foreground: 168 79% 6%; /* #031A16 */
+    --secondary: 220 14% 96%;
+    --secondary-foreground: 222 47% 11%;
+    --muted: 220 14% 96%;
+    --muted-foreground: 220 9% 46%;
+    --accent: 153 100% 95%; /* #E6FFF5 */
+    --accent-foreground: 168 79% 6%;
+    --destructive: 0 72% 51%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 220 13% 91%; /* #E5E7EB hairline */
+    --input: 220 13% 91%;
+    --ring: 160 100% 45%;
+    --radius: 0.75rem;
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  body {
+    font-family: Inter, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+    background-color: #f7f8fa;
+    color: #0f172a;
+  }
+}
+
+/* Brand & score-card gradients */
+.mint-gradient {
+  background: linear-gradient(135deg, #e6fff5 0%, #d4f7ff 100%);
+}
+
+.mint-sky-banner {
+  background: linear-gradient(135deg, #ecfdf5 0%, #e0f2fe 100%);
+}
+
+.match-card-strong {
+  background: linear-gradient(180deg, #020806 0%, #032b1d 52%, #065239 100%);
+}
+
+.match-card-high {
+  background: linear-gradient(180deg, #020808 0%, #032828 54%, #064844 100%);
+}
+
+.match-card-good {
+  background: linear-gradient(180deg, #02070a 0%, #032433 56%, #063e52 100%);
+}
+
+.match-card-fair {
+  background: linear-gradient(180deg, #06080d 0%, #111827 58%, #1e293b 100%);
+}
+
+.match-card-low {
+  background: linear-gradient(180deg, #1e293b 0%, #334155 58%, #475569 100%);
+}
+
+/* Evidence highlights inside JD原文 */
+.mint-highlight {
+  background-color: #d1fae5;
+  color: #065f46;
+  border-bottom: 1.5px solid #34d399;
+}
+
+.amber-highlight {
+  background-color: #fef3c7;
+  color: #92400e;
+  border-bottom: 1.5px solid #fbbf24;
+}
+
+/* Shimmer skeleton animation */
+@keyframes jobpilot-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.shimmer-bg {
+  background: linear-gradient(90deg, #f1f5f9 25%, #e2e8f0 50%, #f1f5f9 75%);
+  background-size: 200% 100%;
+  animation: jobpilot-shimmer 1.6s ease-in-out infinite;
+}
+
+/* Soft pulse ring when jumping to a linked JD highlight */
+@keyframes jobpilot-evidence-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(0, 229, 153, 0.55);
+  }
+  65% {
+    box-shadow: 0 0 0 7px rgba(0, 229, 153, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(0, 229, 153, 0);
+  }
+}
+
+.evidence-pulse {
+  animation: jobpilot-evidence-pulse 1.1s ease-out 2;
+  outline: 2px solid #00e599;
+  outline-offset: 2px;
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shimmer-bg,
+  .evidence-pulse {
+    animation: none;
+  }
+}

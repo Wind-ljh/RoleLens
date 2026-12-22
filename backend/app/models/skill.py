@@ -30,7 +30,7 @@ class Skill(Base):
     )
     domain: Mapped[str | None] = mapped_column(String(64), nullable=True)
     aliases: Mapped[list[str]] = mapped_column(
-        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+        JSONB, nullable=False, default=list, server_default=text("'[]'")
     )
     protect_in_tokenizer: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=text("true")
@@ -63,6 +63,12 @@ class JobSkill(Base):
         nullable=True,
     )
     raw_skill_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    requirement_type: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="mandatory",
+        server_default=text("'mandatory'"),
+    )
     is_required: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=text("true")
     )

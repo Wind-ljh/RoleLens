@@ -8,6 +8,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from backend.app.services.apply_channels import ApplyChannels
+
 
 class HealthResponse(BaseModel):
     status: str
@@ -42,6 +44,8 @@ class JobListItem(BaseModel):
     extraction_status: str
     salary_raw: str | None = None
     published_at: datetime | None = None
+    days_since_published: int | None = None
+    is_potentially_stale: bool = False
     created_at: datetime
     source_platforms: list[str] = Field(default_factory=list)
     primary_source_url: str | None = None
@@ -74,6 +78,9 @@ class JobDetailResponse(BaseModel):
     description_clean: str
     description_chunks: list[dict[str, Any]] | None = None
     published_at: datetime | None = None
+    days_since_published: int | None = None
+    is_potentially_stale: bool = False
     created_at: datetime
     updated_at: datetime
     sources: list[LinkedSourceItem] = Field(default_factory=list)
+    apply_channels: ApplyChannels = Field(default_factory=ApplyChannels)

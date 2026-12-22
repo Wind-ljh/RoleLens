@@ -1,0 +1,61 @@
+{
+  "schema_version": "1.1.0",
+  "description": "综合高校校招公告模板配置。支持云就业 SSR（cqbys，含真实 /campus/index/page/{n} 分页）与高校 frontpage_json 接口（如武大），单套配置驱动多校。",
+  "schools": [
+    {
+      "source_platform": "swu_cqbys",
+      "school_name": "西南大学",
+      "channel": "swu_campus",
+      "template": "cqbys",
+      "endpoint_url": "https://swu.cqbys.com/campus",
+      "default_limit": 20,
+      "enabled": true
+    },
+    {
+      "source_platform": "cqu_cqbys",
+      "school_name": "重庆大学",
+      "channel": "cqu_campus",
+      "template": "cqbys",
+      "endpoint_url": "https://cqu.cqbys.com/campus",
+      "default_limit": 20,
+      "enabled": true
+    },
+    {
+      "source_platform": "swupl_cqbys",
+      "school_name": "西南政法大学",
+      "channel": "swupl_campus",
+      "template": "cqbys",
+      "endpoint_url": "https://swupl.cqbys.com/campus",
+      "default_limit": 20,
+      "enabled": true
+    },
+    {
+      "source_platform": "cqnu_cqbys",
+      "school_name": "重庆师范大学",
+      "channel": "cqnu_campus",
+      "template": "cqbys",
+      "endpoint_url": "https://cqnu.cqbys.com/campus",
+      "default_limit": 20,
+      "enabled": true
+    },
+    {
+      "source_platform": "cqupt_cqbys",
+      "school_name": "重庆邮电大学",
+      "channel": "cqupt_campus",
+      "template": "cqbys",
+      "endpoint_url": "https://cqupt.cqbys.com/campus",
+      "default_limit": 20,
+      "enabled": true
+    },
+    {
+      "source_platform": "whu_bysjy",
+      "school_name": "武汉大学",
+      "channel": "whu_campus",
+      "template": "frontpage_json",
+      "endpoint_url": "https://xsjy.whu.edu.cn/f/recruitmentinfo/ajax_frontRecruitinfo",
+      "base_url": "https://xsjy.whu.edu.cn",
+      "default_limit": 20,
+      "enabled": true
+    }
+  ]
+}

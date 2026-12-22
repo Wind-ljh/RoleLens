@@ -1,135 +1,217 @@
 {
-  "schema_version": "1.1.0",
-  "description": "外置化岗位分类与技能词典配置。底层引擎按通用词条加载，可通过替换或扩展本文件支持全校任意专业。",
-  "default_profile": "cs_ai_seed",
+  "schema_version": "2.0.0",
+  "description": "职镜 RoleLens 全专业外置化岗位分类与技能词典配置（v2.0）。覆盖 10 大专业方向，底层推荐、检索与抽取引擎完全由本文件对称驱动。",
+  "default_profile": "all_major_v2",
+  "domain_adjacency": {
+    "tech_rd": ["product_design", "engineering_mfg"],
+    "product_design": ["tech_rd", "ops_marketing", "media_content"],
+    "ops_marketing": ["media_content", "product_design", "general_management"],
+    "finance_accounting": ["legal_hr_admin", "general_management"],
+    "legal_hr_admin": ["finance_accounting", "general_management"],
+    "engineering_mfg": ["tech_rd", "bio_pharma"],
+    "education_research": ["bio_pharma", "media_content"],
+    "bio_pharma": ["education_research", "engineering_mfg"],
+    "media_content": ["ops_marketing", "product_design", "education_research"],
+    "general_management": ["ops_marketing", "legal_hr_admin", "finance_accounting"]
+  },
   "categories": [
     {
-      "code": "software_engineering",
-      "label": "软件研发工程",
-      "domain": "computer_science",
-      "keywords": ["后端开发", "前端开发", "全栈开发", "客户端开发", "软件工程师", "研发实习生"]
+      "code": "tech_rd",
+      "label": "技术研发",
+      "domain": "tech_rd",
+      "aliases": ["software_engineering", "ai_algorithm", "data_infra", "研发", "技术", "技术类", "IT", "AI", "算法", "软件工程", "数据分析"],
+      "major_keywords": ["计算机", "软件工程", "人工智能", "数据科学", "信息安全", "网络工程", "物联网", "电子信息", "通信工程", "自动化", "计算机技术", "软件"],
+      "keywords": ["后端开发", "后端研发", "前端开发", "全栈开发", "客户端开发", "软件工程师", "研发实习生", "技术负责人", "架构师", "微服务", "算法工程师", "大模型", "LLM", "Agent", "智能体", "机器学习", "深度学习", "NLP", "计算机视觉", "AIGC", "AI 应用", "数据开发", "大数据", "数据库", "云原生", "SRE", "测试开发", "测开", "DevOps", "AI Infra", "基础架构", "嵌入式", "运维工程师", "研发工程师", "技术类", "信息系统", "开发工程师"]
     },
     {
-      "code": "ai_algorithm",
-      "label": "人工智能与算法",
-      "domain": "artificial_intelligence",
-      "keywords": ["算法工程师", "大模型", "LLM", "机器学习", "深度学习", "NLP", "计算机视觉", "AIGC"]
+      "code": "product_design",
+      "label": "产品与设计",
+      "domain": "product_design",
+      "aliases": ["product", "design", "产品类", "设计类", "产品", "设计", "UX", "UI"],
+      "major_keywords": ["工业设计", "视觉传达", "交互设计", "产品设计", "环境设计", "数字媒体艺术", "美术学", "艺术设计", "人机交互", "设计学"],
+      "keywords": ["产品经理", "产品实习生", "产品助理", "策略产品", "B端产品", "C端产品", "AI产品", "交互设计", "UI设计", "UX设计", "视觉设计", "平面设计", "游戏原画", "体验设计", "用户研究", "产品运营", "产品规划", "原型设计", "产品类", "设计类", "设计实习生"]
     },
     {
-      "code": "data_infra",
-      "label": "数据工程与基础架构",
-      "domain": "computer_science",
-      "keywords": ["数据开发", "大数据", "数据库", "云原生", "SRE", "测试开发", "DevOps", "AI Infra"]
+      "code": "ops_marketing",
+      "label": "运营与市场",
+      "domain": "ops_marketing",
+      "aliases": ["operations", "marketing", "运营类", "市场营销类", "运营", "市场", "营销", "销售", "商务"],
+      "major_keywords": ["市场营销", "电子商务", "工商管理", "国际经济与贸易", "公共关系", "会展经济", "商业分析", "广告学", "营销"],
+      "keywords": ["用户增长", "海外增长", "新媒体运营", "社群运营", "内容运营", "活动运营", "直播运营", "电商运营", "商家运营", "品类运营", "增长黑客", "品牌公关", "市场推广", "市场营销", "渠道运营", "商务拓展", "BD", "客户经理", "大客户销售", "销售代表", "营销管培生", "广告投放", "商业化", "运营类", "市场营销类", "销售类", "品牌策划", "数据分析师"]
     },
     {
-      "code": "general_campus",
-      "label": "综合校招与管培岗位",
-      "domain": "general",
-      "keywords": ["管培生", "校招", "应届生", "实习生", "储备干部", "教师", "科研助理"]
+      "code": "finance_accounting",
+      "label": "金融与财会",
+      "domain": "finance_accounting",
+      "aliases": ["finance", "accounting", "金融", "财务", "会计", "审计", "税务", "银行", "证券"],
+      "major_keywords": ["金融学", "金融工程", "会计学", "财务管理", "审计学", "税收学", "经济学", "财政学", "投资学", "保险学", "精算", "国际金融", "经济与贸易"],
+      "keywords": ["财务分析", "财务管理", "财务实习生", "会计", "出纳", "审计", "税务", "资金管理", "预算管理", "财务BP", "成本会计", "投行", "行研", "行业研究", "证券", "券商", "基金", "银行", "管培生（金融）", "风控", "合规风控", "信贷", "精算", "保险", "投融资", "金融科技", "定量研究", "量化交易", "资产管理", "理财经理", "柜员"]
+    },
+    {
+      "code": "legal_hr_admin",
+      "label": "法务、人力与职能",
+      "domain": "legal_hr_admin",
+      "aliases": ["legal", "hr", "admin", "职能类", "人力资源", "法务", "人力", "行政", "采购", "供应链"],
+      "major_keywords": ["法学", "知识产权", "人力资源管理", "行政管理", "公共事业管理", "劳动与社会保障", "心理学", "应用心理", "物流管理", "供应链管理", "档案学", "社会学", "哲学"],
+      "keywords": ["法务", "律师助理", "合规专员", "知识产权", "合同审核", "专利代理", "人力资源", "HR", "HRBP", "招聘实习生", "招聘专员", "培训发展", "薪酬绩效", "员工关系", "行政专员", "行政实习生", "前台", "文员", "文秘", "党务", "纪检", "公文写作", "采购", "供应链", "物流专员", "内控", "法务合规", "职能类", "组织发展", "董秘办", "综合管理"]
+    },
+    {
+      "code": "engineering_mfg",
+      "label": "工程与制造",
+      "domain": "engineering_mfg",
+      "aliases": ["engineering", "manufacturing", "工程", "制造", "机械", "电气", "土木", "建筑", "能源", "化工"],
+      "major_keywords": ["机械工程", "机械设计", "车辆工程", "电气工程", "自动化", "土木工程", "建筑学", "工程管理", "工程造价", "水利水电", "材料科学", "化学工程", "能源与动力", "核工程", "测绘工程", "工业工程", "给排水", "环境工程"],
+      "keywords": ["机械设计", "机械工程师", "电气工程师", "工艺工程师", "结构工程师", "质量工程师", "QE", "制造工程师", "生产管理", "IE工程师", "土木工程师", "施工管理", "工程造价", "商务预算工程师", "建筑设计", "给排水", "暖通", "测绘", "材料研发", "化工工艺", "环保工程师", "核电", "电力系统", "新能源", "光伏", "锂电", "储能", "半导体工艺", "硬件工程", "汽车工程", "设备维护", "安全工程"]
+    },
+    {
+      "code": "education_research",
+      "label": "教育与科研",
+      "domain": "education_research",
+      "aliases": ["education", "research", "教育", "教师", "教研", "科研", "高校", "支教"],
+      "major_keywords": ["教育学", "学前教育", "汉语言文学", "数学与应用数学", "物理学", "化学", "历史学", "地理科学", "思想政治教育", "英语", "外国语言文学", "课程与教学论", "特殊教育", "体育教育", "音乐学", "美术学"],
+      "keywords": ["教师", "老师", "班主任", "辅导员", "讲师", "助教", "教研", "教学管理", "学科教师", "公费师范生", "支教", "项目老师", "幼儿教师", "幼教", "中小学", "高中教师", "初中教师", "小学教师", "课程研发", "教育咨询", "教务", "科研助理", "博士后", "研究员", "实验员", "学术编辑", "高校辅导员", "专任教师", "数学老师", "语文老师", "英语老师", "物理老师", "化学老师"]
+    },
+    {
+      "code": "bio_pharma",
+      "label": "医药与生物",
+      "domain": "bio_pharma",
+      "aliases": ["biotech", "pharma", "medical", "医药", "生物", "医疗", "临床", "农学", "食品"],
+      "major_keywords": ["生物科学", "生物技术", "生物工程", "临床医学", "药学", "药物制剂", "中药学", "护理学", "口腔医学", "公共卫生", "预防医学", "医学检验", "基础医学", "农学", "植物保护", "动物医学", "园艺", "食品科学与工程", "蚕学", "水产"],
+      "keywords": ["医药代表", "临床研究", "CRA", "CRC", "药物研发", "制剂研发", "分析研究员", "QA", "QC", "GMP", "注册专员", "药事", "医生", "医师", "护士", "护理", "药师", "检验科", "康复治疗", "生物信息", "分子生物学", "细胞培养", "微生物", "基因测序", "抗体研发", "实验动物", "兽医", "农技", "育种", "食品研发", "食品检验", "营养师", "医疗器械"]
+    },
+    {
+      "code": "media_content",
+      "label": "传媒与内容",
+      "domain": "media_content",
+      "aliases": ["media", "content", "传媒", "内容", "新闻", "编辑", "影视", "文案", "设计剪辑"],
+      "major_keywords": ["新闻学", "传播学", "网络与新媒体", "广播电视编导", "戏剧影视文学", "广告学", "编辑出版学", "播音与主持", "摄影", "汉语言文学", "数字媒体技术", "翻译"],
+      "keywords": ["文案", "编辑", "记者", "采编", "编导", "剪辑", "视频剪辑", "后期制作", "摄影师", "摄像", "导演", "制片", "撰稿人", "编剧", "播音", "主持", "主播", "公关传播", "媒介", "内容审核", "内容策划", "小红书", "短视频", "播客", "翻译", "本地化", "出版", "校对", "影视", "创意策划"]
+    },
+    {
+      "code": "general_management",
+      "label": "综合管培与公共服务",
+      "domain": "general_management",
+      "aliases": ["general_campus", "general", "管培生", "综合", "公共服务", "选调", "公务员", "事业单位", "其他"],
+      "major_keywords": ["公共管理", "行政管理", "政治学", "马克思主义理论", "旅游管理", "农林经济管理", "图书情报", "不限专业"],
+      "keywords": ["管培生", "管理培训生", "储备干部", "校招", "应届生", "公开招聘", "事业单位", "机关", "直属单位", "党群", "政务", "选调生", "社区工作", "综合岗", "综合管理岗", "实习生", "项目助理", "客户服务", "客服", "酒店管理", "旅游管理", "门店管培", "营业部", "管培"]
     }
   ],
   "skills": [
-    {
-      "canonical": "Python",
-      "aliases": ["python", "Python3", "python3"],
-      "domain": "computer_science",
-      "protect_in_tokenizer": true
-    },
-    {
-      "canonical": "C++",
-      "aliases": ["c++", "CPP", "C/C++"],
-      "domain": "computer_science",
-      "protect_in_tokenizer": true
-    },
-    {
-      "canonical": "C#",
-      "aliases": ["c#", "CSharp"],
-      "domain": "computer_science",
-      "protect_in_tokenizer": true
-    },
-    {
-      "canonical": ".NET",
-      "aliases": [".net", "ASP.NET", "DotNet"],
-      "domain": "computer_science",
-      "protect_in_tokenizer": true
-    },
-    {
-      "canonical": "Node.js",
-      "aliases": ["node.js", "NodeJS", "nodejs"],
-      "domain": "computer_science",
-      "protect_in_tokenizer": true
-    },
-    {
-      "canonical": "Java",
-      "aliases": ["java", "JDK", "JVM"],
-      "domain": "computer_science",
-      "protect_in_tokenizer": true
-    },
-    {
-      "canonical": "Go",
-      "aliases": ["Golang", "golang"],
-      "domain": "computer_science",
-      "protect_in_tokenizer": true
-    },
-    {
-      "canonical": "TypeScript",
-      "aliases": ["TS", "typescript"],
-      "domain": "computer_science",
-      "protect_in_tokenizer": true
-    },
-    {
-      "canonical": "React",
-      "aliases": ["React.js", "ReactJS"],
-      "domain": "computer_science",
-      "protect_in_tokenizer": true
-    },
-    {
-      "canonical": "FastAPI",
-      "aliases": ["fastapi"],
-      "domain": "computer_science",
-      "protect_in_tokenizer": true
-    },
-    {
-      "canonical": "PostgreSQL",
-      "aliases": ["Postgres", "pgvector", "pgsql"],
-      "domain": "computer_science",
-      "protect_in_tokenizer": true
-    },
-    {
-      "canonical": "Docker",
-      "aliases": ["docker", "Docker Compose", "Kubernetes", "K8s"],
-      "domain": "computer_science",
-      "protect_in_tokenizer": true
-    },
-    {
-      "canonical": "PyTorch",
-      "aliases": ["pytorch", "Torch"],
-      "domain": "artificial_intelligence",
-      "protect_in_tokenizer": true
-    },
-    {
-      "canonical": "BGE-M3",
-      "aliases": ["BAAI/bge-m3", "bge-m3"],
-      "domain": "artificial_intelligence",
-      "protect_in_tokenizer": true
-    },
-    {
-      "canonical": "LangGraph",
-      "aliases": ["langgraph", "LangChain"],
-      "domain": "artificial_intelligence",
-      "protect_in_tokenizer": true
-    },
-    {
-      "canonical": "LLM",
-      "aliases": ["大语言模型", "大模型", "Large Language Model", "RAG", "Agent"],
-      "domain": "artificial_intelligence",
-      "protect_in_tokenizer": true
-    },
-    {
-      "canonical": "SQL",
-      "aliases": ["MySQL", "SQLite"],
-      "domain": "computer_science",
-      "protect_in_tokenizer": true
-    }
+    { "canonical": "Python", "aliases": ["python", "Python3", "python3"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": "C++", "aliases": ["c++", "CPP", "C/C++"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": "C#", "aliases": ["c#", "CSharp"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": ".NET", "aliases": [".net", "ASP.NET", "DotNet"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": "Node.js", "aliases": ["node.js", "NodeJS", "nodejs"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": "Java", "aliases": ["java", "JDK", "JVM"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": "Spring Boot", "aliases": ["SpringBoot", "spring boot", "Spring Cloud"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": "Go", "aliases": ["Golang", "golang"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": "Rust", "aliases": ["rust"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": "JavaScript", "aliases": ["javascript", "ES6"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": "TypeScript", "aliases": ["TS", "typescript"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": "React", "aliases": ["React.js", "ReactJS"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": "Vue", "aliases": ["Vue.js", "Vue3", "Vue2", "vuejs"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": "FastAPI", "aliases": ["fastapi"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": "PostgreSQL", "aliases": ["Postgres", "pgvector", "pgsql"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": "MySQL", "aliases": ["mysql"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": "DuckDB", "aliases": ["duckdb"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": "SQL", "aliases": ["SQLite", "sqlite", "HiveSQL"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": "Redis", "aliases": ["redis"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": "Docker", "aliases": ["docker", "Docker Compose"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": "Kubernetes", "aliases": ["kubernetes", "K8s", "k8s"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": "Linux", "aliases": ["linux", "Shell", "Bash"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": "Git", "aliases": ["git", "GitHub", "GitLab"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": "PyTorch", "aliases": ["pytorch", "Torch"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": "Transformers", "aliases": ["transformers", "HuggingFace", "Hugging Face"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": "Scikit-learn", "aliases": ["scikit-learn", "sklearn"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": "Pandas", "aliases": ["pandas", "NumPy", "numpy"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": "YOLOv8", "aliases": ["yolov8", "YOLO", "YOLOv5", "OpenCV"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": "BGE-M3", "aliases": ["BAAI/bge-m3", "bge-m3"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": "LangGraph", "aliases": ["langgraph", "LangChain", "langchain"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": "RAG", "aliases": ["rag", "检索增强生成", "检索增强"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": "MCP", "aliases": ["Model Context Protocol"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": "Text-to-SQL", "aliases": ["text-to-sql", "NL2SQL", "Text2SQL"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": "LLM", "aliases": ["大语言模型", "大模型", "Large Language Model", "AI Agent", "智能体"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": "Hadoop", "aliases": ["Spark", "Flink", "Kafka"], "domain": "tech_rd", "protect_in_tokenizer": true },
+    { "canonical": "Figma", "aliases": ["figma"], "domain": "product_design", "protect_in_tokenizer": true },
+    { "canonical": "Axure", "aliases": ["axure", "Axure RP"], "domain": "product_design", "protect_in_tokenizer": true },
+    { "canonical": "Sketch", "aliases": ["sketch"], "domain": "product_design", "protect_in_tokenizer": true },
+    { "canonical": "PRD", "aliases": ["需求文档", "产品需求文档"], "domain": "product_design", "protect_in_tokenizer": true },
+    { "canonical": "原型设计", "aliases": ["交互原型", "线框图"], "domain": "product_design", "protect_in_tokenizer": true },
+    { "canonical": "用户研究", "aliases": ["可用性测试", "用户访谈", "UX Research"], "domain": "product_design", "protect_in_tokenizer": true },
+    { "canonical": "Photoshop", "aliases": ["photoshop", "PS"], "domain": "product_design", "protect_in_tokenizer": true },
+    { "canonical": "Illustrator", "aliases": ["illustrator", "AI设计"], "domain": "product_design", "protect_in_tokenizer": true },
+    { "canonical": "Blender", "aliases": ["C4D", "Cinema 4D", "3D建模"], "domain": "product_design", "protect_in_tokenizer": true },
+    { "canonical": "A/B测试", "aliases": ["AB测试", "A/B Test", "AB Test"], "domain": "product_design", "protect_in_tokenizer": true },
+    { "canonical": "设计规范", "aliases": ["Design System", "组件库"], "domain": "product_design", "protect_in_tokenizer": true },
+    { "canonical": "用户增长", "aliases": ["增长运营", "拉新留存", "GMV"], "domain": "ops_marketing", "protect_in_tokenizer": true },
+    { "canonical": "新媒体运营", "aliases": ["公众号运营", "抖音运营", "B站运营", "社媒运营"], "domain": "ops_marketing", "protect_in_tokenizer": true },
+    { "canonical": "社群运营", "aliases": ["私域运营", "用户运营"], "domain": "ops_marketing", "protect_in_tokenizer": true },
+    { "canonical": "活动策划", "aliases": ["活动运营", "营销策划"], "domain": "ops_marketing", "protect_in_tokenizer": true },
+    { "canonical": "电商运营", "aliases": ["店铺运营", "品类运营", "商家运营"], "domain": "ops_marketing", "protect_in_tokenizer": true },
+    { "canonical": "信息流投放", "aliases": ["广告投放", "买量", "ROI优化", "SEM", "SEO"], "domain": "ops_marketing", "protect_in_tokenizer": true },
+    { "canonical": "品牌公关", "aliases": ["品牌营销", "市场推广", "PR"], "domain": "ops_marketing", "protect_in_tokenizer": true },
+    { "canonical": "商务拓展", "aliases": ["渠道拓展", "客户开发"], "domain": "ops_marketing", "protect_in_tokenizer": true },
+    { "canonical": "数据分析指标", "aliases": ["漏斗分析", "留存分析", "看板搭建", "Tableau", "Power BI"], "domain": "ops_marketing", "protect_in_tokenizer": true },
+    { "canonical": "CRM", "aliases": ["Salesforce", "客户管理"], "domain": "ops_marketing", "protect_in_tokenizer": true },
+    { "canonical": "直播运营", "aliases": ["带货运营", "场控"], "domain": "ops_marketing", "protect_in_tokenizer": true },
+    { "canonical": "CPA", "aliases": ["注册会计师", "CICPA"], "domain": "finance_accounting", "protect_in_tokenizer": true },
+    { "canonical": "CFA", "aliases": ["特许金融分析师"], "domain": "finance_accounting", "protect_in_tokenizer": true },
+    { "canonical": "ACCA", "aliases": ["国际注册会计师"], "domain": "finance_accounting", "protect_in_tokenizer": true },
+    { "canonical": "初级会计", "aliases": ["中级会计", "会计资格证"], "domain": "finance_accounting", "protect_in_tokenizer": true },
+    { "canonical": "财务分析", "aliases": ["财务报表", "三大报表", "合并报表", "财务建模"], "domain": "finance_accounting", "protect_in_tokenizer": true },
+    { "canonical": "审计", "aliases": ["内部审计", "外部审计", "财务审计", "底稿"], "domain": "finance_accounting", "protect_in_tokenizer": true },
+    { "canonical": "税务筹划", "aliases": ["税务申报", "增值税", "企业所得税"], "domain": "finance_accounting", "protect_in_tokenizer": true },
+    { "canonical": "估值建模", "aliases": ["DCF", "财务模型", "尽职调查", "DD"], "domain": "finance_accounting", "protect_in_tokenizer": true },
+    { "canonical": "风险控制", "aliases": ["风控建模", "信用风险", "反欺诈", "合规风控"], "domain": "finance_accounting", "protect_in_tokenizer": true },
+    { "canonical": "ERP", "aliases": ["SAP", "用友", "金蝶"], "domain": "finance_accounting", "protect_in_tokenizer": true },
+    { "canonical": "Wind", "aliases": ["万得", "Bloomberg", "同花顺iFinD"], "domain": "finance_accounting", "protect_in_tokenizer": true },
+    { "canonical": "资产配置", "aliases": ["投研", "行业研究", "证券从业", "基金从业"], "domain": "finance_accounting", "protect_in_tokenizer": true },
+    { "canonical": "法律职业资格", "aliases": ["法考", "司法考试", "A证"], "domain": "legal_hr_admin", "protect_in_tokenizer": true },
+    { "canonical": "合同审查", "aliases": ["合同审核", "合同起草", "协议审核"], "domain": "legal_hr_admin", "protect_in_tokenizer": true },
+    { "canonical": "合规管理", "aliases": ["数据合规", "GDPR", "个人信息保护"], "domain": "legal_hr_admin", "protect_in_tokenizer": true },
+    { "canonical": "知识产权", "aliases": ["专利检索", "商标注册", "版权保护"], "domain": "legal_hr_admin", "protect_in_tokenizer": true },
+    { "canonical": "诉讼仲裁", "aliases": ["法律检索", "法律文书", "尽调"], "domain": "legal_hr_admin", "protect_in_tokenizer": true },
+    { "canonical": "招聘面试", "aliases": ["简历筛选", "招聘全流程", "人才寻访", "校招执行"], "domain": "legal_hr_admin", "protect_in_tokenizer": true },
+    { "canonical": "HRBP", "aliases": ["hrbp", "员工关系", "绩效考核"], "domain": "legal_hr_admin", "protect_in_tokenizer": true },
+    { "canonical": "薪酬福利", "aliases": ["C&B", "考勤核算", "社保公积金"], "domain": "legal_hr_admin", "protect_in_tokenizer": true },
+    { "canonical": "供应链管理", "aliases": ["采购管理", "供应商管理", "仓储物流", "SOP"], "domain": "legal_hr_admin", "protect_in_tokenizer": true },
+    { "canonical": "公文写作", "aliases": ["会议纪要", "行政统筹", "档案管理"], "domain": "legal_hr_admin", "protect_in_tokenizer": true },
+    { "canonical": "AutoCAD", "aliases": ["autocad", "CAD"], "domain": "engineering_mfg", "protect_in_tokenizer": true },
+    { "canonical": "SolidWorks", "aliases": ["solidworks", "CATIA", "UG", "ProE", "Creo"], "domain": "engineering_mfg", "protect_in_tokenizer": true },
+    { "canonical": "MATLAB", "aliases": ["matlab", "Simulink"], "domain": "engineering_mfg", "protect_in_tokenizer": true },
+    { "canonical": "PLC", "aliases": ["西门子PLC", "三菱PLC", "DCS"], "domain": "engineering_mfg", "protect_in_tokenizer": true },
+    { "canonical": "ANSYS", "aliases": ["ansys", "ABAQUS", "有限元分析", "FEA", "CFD"], "domain": "engineering_mfg", "protect_in_tokenizer": true },
+    { "canonical": "BIM", "aliases": ["Revit", "广联达"], "domain": "engineering_mfg", "protect_in_tokenizer": true },
+    { "canonical": "工程造价", "aliases": ["预决算", "招投标", "工程量清单"], "domain": "engineering_mfg", "protect_in_tokenizer": true },
+    { "canonical": "质量管理", "aliases": ["ISO9001", "IATF16949", "六西格玛", "FMEA", "SPC", "8D"], "domain": "engineering_mfg", "protect_in_tokenizer": true },
+    { "canonical": "嵌入式硬件", "aliases": ["STM32", "PCB", "Altium Designer", "RTOS", "FPGA", "Verilog"], "domain": "engineering_mfg", "protect_in_tokenizer": true },
+    { "canonical": "工艺设计", "aliases": ["精益生产", "IE改善", "BOM"], "domain": "engineering_mfg", "protect_in_tokenizer": true },
+    { "canonical": "教师资格证", "aliases": ["教资", "高中教资", "初中教资", "小学教资"], "domain": "education_research", "protect_in_tokenizer": true },
+    { "canonical": "普通话二级甲等", "aliases": ["普通话二甲", "普通话一级乙等", "普通话证书"], "domain": "education_research", "protect_in_tokenizer": true },
+    { "canonical": "教学设计", "aliases": ["备课", "教案撰写", "说课", "微课", "课件制作"], "domain": "education_research", "protect_in_tokenizer": true },
+    { "canonical": "课堂管理", "aliases": ["班级管理", "学生辅导", "家校沟通"], "domain": "education_research", "protect_in_tokenizer": true },
+    { "canonical": "课程研发", "aliases": ["教材编写", "题目命制", "教研活动"], "domain": "education_research", "protect_in_tokenizer": true },
+    { "canonical": "SPSS", "aliases": ["spss", "Stata", "R语言", "Nvivo"], "domain": "education_research", "protect_in_tokenizer": true },
+    { "canonical": "文献综述", "aliases": ["实验设计", "课题申报", "LaTeX"], "domain": "education_research", "protect_in_tokenizer": true },
+    { "canonical": "学术写作", "aliases": ["SCI论文", "CSSCI", "期刊编辑"], "domain": "education_research", "protect_in_tokenizer": true },
+    { "canonical": "GMP", "aliases": ["GSP", "GCP", "GLP"], "domain": "bio_pharma", "protect_in_tokenizer": true },
+    { "canonical": "PCR", "aliases": ["qPCR", "RT-PCR", "分子克隆"], "domain": "bio_pharma", "protect_in_tokenizer": true },
+    { "canonical": "HPLC", "aliases": ["GC", "LC-MS", "液相色谱", "气相色谱", "光谱分析"], "domain": "bio_pharma", "protect_in_tokenizer": true },
+    { "canonical": "ELISA", "aliases": ["Western Blot", "WB", "免疫组化", "流式细胞"], "domain": "bio_pharma", "protect_in_tokenizer": true },
+    { "canonical": "细胞培养", "aliases": ["无菌操作", "微生物检验", "动物实验"], "domain": "bio_pharma", "protect_in_tokenizer": true },
+    { "canonical": "执业医师", "aliases": ["执业药师", "护士执业资格", "规培"], "domain": "bio_pharma", "protect_in_tokenizer": true },
+    { "canonical": "临床试验", "aliases": ["药物警戒", "临床监查", "医学写作"], "domain": "bio_pharma", "protect_in_tokenizer": true },
+    { "canonical": "生信分析", "aliases": ["生物信息学", "测序分析", "RNA-seq"], "domain": "bio_pharma", "protect_in_tokenizer": true },
+    { "canonical": "食品检测", "aliases": ["HACCP", "理化检验", "农残检测"], "domain": "bio_pharma", "protect_in_tokenizer": true },
+    { "canonical": "Premiere", "aliases": ["PR剪辑", "premiere", "剪映"], "domain": "media_content", "protect_in_tokenizer": true },
+    { "canonical": "After Effects", "aliases": ["AE", "达芬奇", "DaVinci"], "domain": "media_content", "protect_in_tokenizer": true },
+    { "canonical": "短视频拍摄", "aliases": ["分镜脚本", "摄像", "运镜", "构图"], "domain": "media_content", "protect_in_tokenizer": true },
+    { "canonical": "文案写作", "aliases": ["内容创作", "深度稿件", "脚本撰写", "新闻采写"], "domain": "media_content", "protect_in_tokenizer": true },
+    { "canonical": "选题策划", "aliases": ["栏目策划", "热点运营", "IP打造"], "domain": "media_content", "protect_in_tokenizer": true },
+    { "canonical": "英语专业八级", "aliases": ["TEM-8", "CATTI", "雅思", "托福", "中英翻译"], "domain": "media_content", "protect_in_tokenizer": true },
+    { "canonical": "项目管理", "aliases": ["PMP", "项目统筹", "跨部门协作", "进度管控"], "domain": "general_management", "protect_in_tokenizer": true },
+    { "canonical": "Office办公", "aliases": ["Excel", "PPT", "Word", "VLOOKUP", "数据透视表"], "domain": "general_management", "protect_in_tokenizer": true },
+    { "canonical": "CET-6", "aliases": ["英语六级", "CET6", "CET-4", "英语四级"], "domain": "general_management", "protect_in_tokenizer": true },
+    { "canonical": "调研报告", "aliases": ["行业分析", "商业计划书", "政策解读"], "domain": "general_management", "protect_in_tokenizer": true }
   ]
 }

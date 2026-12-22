@@ -6,9 +6,13 @@ Architecture & Security Guarantees:
   and `config/skill_taxonomy.json`), keeping code 100% major/domain-agnostic.
 - Raw JD chunks are isolated inside `<untrusted_jd_content>...</untrusted_jd_content>`
   with closing-tag escaping to neutralize prompt injection.
-- External LLM calls go through an injectable `StructuredLLMProvider` protocol so
-  pytest runs 100% offline with zero API cost.
-- Evidence verification runs as a deterministic final Python node (`EvidenceVerifier`).
+- Bounded classified self-correction (default `max_retries = 2`):
+  - Error Type A (`schema_error`): Pydantic/JSON format violation feedback.
+  - Error Type B (`evidence_miss`): exact field name, failed quote, and target
+    `chunk_id` feedback instructing verbatim citation or `null`/`unknown`.
+  - After exhausting retries, unverified hard requirements safely degrade to
+    `gate_status="unknown"`, `gate_value="unknown"`, `effective_value=None` without
+    ever relaxing deterministic Tier 1/2 verification rules.
 """
 
 from __future__ import annotations
@@ -129,7 +133,11 @@ class ExtractionState(TypedDict, total=False):
     system_prompt: str
     user_prompt: str
     attempts: int
+    retry_count: int
     max_retries: int
+    error_type: Literal["schema_error", "evidence_miss"] | None
+    feedback_message: str | None
+    retry_history: list[dict[str, Any]]
     raw_llm_text: str
     llm_output: LLMJDExtractionOutput | None
     verified_result: VerifiedJDExtractionResult | None
@@ -147,15 +155,76 @@ def load_external_configs(
     return taxonomy, prompt_cfg
 
 
+def _collect_unverified_items(
+    verified: VerifiedJDExtractionResult,
+) -> list[dict[str, str]]:
+    misses: list[dict[str, str]] = []
+    for sk in verified.skills:
+        if sk.evidence.status != "verified":
+            misses.append(
+                {
+                    "field": f"skills[{sk.skill_name}]",
+                    "chunk_id": sk.source_chunk_id,
+                    "quote": sk.quote,
+                    "status": sk.evidence.status,
+                }
+            )
+
+    hr = verified.hard_requirements
+    for field_name, req in (
+        ("hard_requirements.degree", hr.degree),
+        ("hard_requirements.graduation_cohort", hr.graduation_cohort),
+        ("hard_requirements.min_internship_months", hr.min_internship_months),
+    ):
+        if req is not None and req.evidence.status != "verified":
+            misses.append(
+                {
+                    "field": field_name,
+                    "chunk_id": req.source_chunk_id,
+                    "quote": req.quote,
+                    "status": req.evidence.status,
+                }
+            )
+    return misses
+
+
+def _apply_safe_degradation(
+    verified: VerifiedJDExtractionResult,
+    retry_history: list[dict[str, Any]],
+) -> VerifiedJDExtractionResult:
+    """Safely degrade unverified skills/hard requirements to `unknown` after retries exhaust."""
+    degraded_hr: list[str] = []
+    hr = verified.hard_requirements
+
+    for short_name, req in (
+        ("degree", hr.degree),
+        ("graduation_cohort", hr.graduation_cohort),
+        ("min_internship_months", hr.min_internship_months),
+    ):
+        if req is not None and req.evidence.status != "verified":
+            req.effective_value = None
+            req.gate_status = "unknown"
+            req.gate_value = "unknown"
+            degraded_hr.append(short_name)
+
+    for sk in verified.skills:
+        if sk.evidence.status != "verified":
+            sk.requirement_type = "unknown"
+
+    verified.degraded_hard_requirements = degraded_hr
+    verified.retry_history = list(retry_history)
+    return verified
+
+
 def build_jd_extraction_graph(
     llm_provider: StructuredLLMProvider,
     *,
     verifier: EvidenceVerifier | None = None,
     taxonomy_path: Path = DEFAULT_TAXONOMY_PATH,
     prompt_path: Path = DEFAULT_PROMPT_PATH,
-    max_retries: int = 1,
+    max_retries: int = 2,
 ):
-    """Compile the LangGraph JD structured extraction & deterministic verification workflow."""
+    """Compile the LangGraph JD structured extraction & bounded self-correction workflow."""
     evidence_verifier = verifier or EvidenceVerifier()
     taxonomy, prompt_cfg = load_external_configs(taxonomy_path, prompt_path)
     json_schema = LLMJDExtractionOutput.model_json_schema()
@@ -184,21 +253,38 @@ def build_jd_extraction_graph(
             "system_prompt": prompt_cfg["system_prompt"],
             "user_prompt": user_prompt,
             "attempts": 0,
+            "retry_count": 0,
             "max_retries": max_retries,
+            "error_type": None,
+            "feedback_message": None,
+            "retry_history": [],
             "extraction_status": "pending",
             "error_message": None,
         }
 
     def call_llm_node(state: ExtractionState) -> ExtractionState:
         attempts = state.get("attempts", 0) + 1
+        retry_count = max(0, attempts - 1)
         user_prompt = state["user_prompt"]
-        prev_error = state.get("error_message")
-        if prev_error:
-            user_prompt = (
-                f"{user_prompt}\n\n"
-                f"上次输出的 JSON 校验失败，请修正格式与字段约束后重新输出纯 JSON。\n"
-                f"校验错误摘要: {prev_error[:400]}"
-            )
+        feedback = state.get("feedback_message")
+        err_type = state.get("error_type")
+
+        if feedback:
+            if err_type == "schema_error":
+                user_prompt = (
+                    f"{user_prompt}\n\n"
+                    f"[自修正反馈 - 类型A: Schema/JSON格式错误]\n"
+                    f"上次输出未能通过 JSON Schema 校验，请修正字段名、类型或结构后重新输出纯 JSON。\n"
+                    f"{feedback}"
+                )
+            elif err_type == "evidence_miss":
+                user_prompt = (
+                    f"{user_prompt}\n\n"
+                    f"[自修正反馈 - 类型B: 原文证据未命中]\n"
+                    f"以下字段的引用 quote 未能在对应分块原文中通过精确匹配，请严格逐字摘录对应分块原文；"
+                    f"若原文无明确依据，请将该字段置为 null 或将要求级别置为 unknown。\n"
+                    f"{feedback}"
+                )
 
         try:
             call_res = llm_provider.complete_json(
@@ -210,8 +296,10 @@ def build_jd_extraction_graph(
             parsed = LLMJDExtractionOutput.model_validate_json(cleaned_json)
             return {
                 "attempts": attempts,
+                "retry_count": retry_count,
                 "raw_llm_text": call_res.raw_text,
                 "llm_output": parsed,
+                "error_type": None,
                 "error_message": None,
                 "trace_log": {
                     "trace_type": "jd_extraction",
@@ -221,21 +309,36 @@ def build_jd_extraction_graph(
                     "completion_tokens": call_res.completion_tokens,
                     "latency_ms": call_res.latency_ms,
                     "attempts": attempts,
+                    "retry_count": retry_count,
                     "status": "success",
                 },
             }
         except (ValidationError, json.JSONDecodeError, ValueError, RuntimeError) as exc:
+            summary = f"{type(exc).__name__}: {str(exc)[:400]}"
+            history = list(state.get("retry_history") or [])
+            history.append(
+                {
+                    "attempt": attempts,
+                    "error_type": "schema_error",
+                    "detail": summary,
+                }
+            )
             return {
                 "attempts": attempts,
+                "retry_count": retry_count,
                 "llm_output": None,
-                "error_message": f"{type(exc).__name__}: {exc}",
+                "error_type": "schema_error",
+                "feedback_message": f"校验错误摘要: {summary}",
+                "error_message": summary,
+                "retry_history": history,
                 "trace_log": {
                     "trace_type": "jd_extraction",
                     "model_name": getattr(llm_provider, "model", "unknown"),
                     "prompt_version": state.get("prompt_version"),
                     "attempts": attempts,
+                    "retry_count": retry_count,
                     "status": "error",
-                    "error_message": str(exc)[:500],
+                    "error_message": summary,
                 },
             }
 
@@ -250,17 +353,54 @@ def build_jd_extraction_graph(
         llm_out = state["llm_output"]
         assert llm_out is not None
         verified = evidence_verifier.verify_extraction(state["chunks"], llm_out)
+        misses = _collect_unverified_items(verified)
+        attempts = state.get("attempts", 1)
+        limit_retries = state.get("max_retries", max_retries)
+        history = list(state.get("retry_history") or [])
+
+        if misses and attempts <= limit_retries:
+            miss_lines = [
+                f"- 字段 `{m['field']}` (目标分块 `{m['chunk_id']}`, 失败引文: \"{m['quote']}\", 判定: {m['status']})"
+                for m in misses
+            ]
+            feedback_msg = "\n".join(miss_lines)
+            history.append(
+                {
+                    "attempt": attempts,
+                    "error_type": "evidence_miss",
+                    "missed_fields": [m["field"] for m in misses],
+                }
+            )
+            return {
+                "verified_result": verified,
+                "error_type": "evidence_miss",
+                "feedback_message": feedback_msg,
+                "retry_history": history,
+                "extraction_status": "pending",
+            }
+
+        final_verified = _apply_safe_degradation(verified, history)
         trace = dict(state.get("trace_log") or {})
         trace["metadata_json"] = {
-            "verified_count": verified.verified_count,
-            "needs_review_count": verified.needs_review_count,
-            "unverified_count": verified.unverified_count,
+            "verified_count": final_verified.verified_count,
+            "needs_review_count": final_verified.needs_review_count,
+            "unverified_count": final_verified.unverified_count,
+            "degraded_hard_requirements": final_verified.degraded_hard_requirements,
+            "retry_history": history,
         }
         return {
-            "verified_result": verified,
+            "verified_result": final_verified,
+            "error_type": None,
+            "feedback_message": None,
+            "retry_history": history,
             "extraction_status": "extracted",
             "trace_log": trace,
         }
+
+    def route_after_verify(state: ExtractionState) -> str:
+        if state.get("extraction_status") == "extracted":
+            return "end"
+        return "call_llm"
 
     def mark_failed_node(state: ExtractionState) -> ExtractionState:
         return {
@@ -285,7 +425,14 @@ def build_jd_extraction_graph(
             "mark_failed": "mark_failed",
         },
     )
-    graph.add_edge("verify_evidence", END)
+    graph.add_conditional_edges(
+        "verify_evidence",
+        route_after_verify,
+        {
+            "call_llm": "call_llm",
+            "end": END,
+        },
+    )
     graph.add_edge("mark_failed", END)
 
     return graph.compile()

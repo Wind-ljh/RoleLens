@@ -14,12 +14,17 @@ import io
 import logging
 import re
 import uuid
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
 import fitz  # PyMuPDF
 from docx import Document
+from docx.oxml.table import CT_Tbl
+from docx.oxml.text.paragraph import CT_P
+from docx.table import Table
+from docx.text.paragraph import Paragraph
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,47 +33,113 @@ from worker.pipelines.cleaner import clean_plain_text
 
 logger = logging.getLogger("jobpilot.resume_parser")
 
-ResumeSectionType = Literal["summary", "education", "skills", "projects", "internships"]
+ResumeSectionType = Literal[
+    "header",
+    "summary",
+    "education",
+    "skills",
+    "projects",
+    "internships",
+    "awards",
+    "campus",
+    "other",
+]
+
+ALL_RESUME_SECTIONS: tuple[ResumeSectionType, ...] = (
+    "header",
+    "summary",
+    "education",
+    "skills",
+    "projects",
+    "internships",
+    "awards",
+    "campus",
+    "other",
+)
 
 ALLOWED_EXTENSIONS: frozenset[str] = frozenset({".pdf", ".docx"})
 PDF_MAGIC = b"%PDF-"
 DOCX_MAGIC = b"PK\x03\x04"
 DEFAULT_MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB
 
-SECTION_HEADING_PATTERNS: tuple[tuple[ResumeSectionType, re.Pattern[str]], ...] = (
+_HEADING_DECOR_STRIP = "#*=-—_~|丨▎▍▌█◆◇●○▪▫▸▶★☆✦✧·•/\\【】[]()（）<>《》「」 \t"
+_HEADING_PREFIX_RE = re.compile(
+    r"^(?:(?:part|section)\s*\d+|[0-9]{1,2}|[一二三四五六七八九十]+)\s*[、.．:：)\]）\-—/\s]+\s*",
+    re.IGNORECASE,
+)
+
+_SECTION_HEADING_CORE: tuple[tuple[ResumeSectionType, str], ...] = (
     (
         "education",
-        re.compile(
-            r"^(?:[\d一二三四五六七八九十]+[、.．\s]*)?"
-            r"(?:教育背景|教育经历|学历背景|学习经历|education|academic\s+background)\s*[:：]?$",
-            re.IGNORECASE,
-        ),
+        r"(?:教育背景|教育经历|学历背景|学习经历|学业背景|求学经历|education|academic\s+background)",
     ),
     (
         "skills",
-        re.compile(
-            r"^(?:[\d一二三四五六七八九十]+[、.．\s]*)?"
-            r"(?:专业技能|技术栈|个人技能|技能特长|核心技能|skills|technical\s+skills)\s*[:：]?$",
-            re.IGNORECASE,
-        ),
+        r"(?:专业技能|证书与技能|技能与证书|技能特长|个人技能|技术栈|核心技能|编程技能|IT\s*技能|计算机技能|语言与技能|技能水平|技术能力|skills?(?:\s*(?:&|and|/)\s*certificates?)?|technical\s+skills)",
     ),
     (
         "internships",
-        re.compile(
-            r"^(?:[\d一二三四五六七八九十]+[、.．\s]*)?"
-            r"(?:实习经历|工作经历|实习与工作经历|工作/实习经历|internships?|work\s+experience|experience)\s*[:：]?$",
-            re.IGNORECASE,
-        ),
+        r"(?:实习经历|工作经历|实习与工作(?:经历)?|工作[/与及]实习(?:经历)?|实践与实习|教学经历|教研经历|临床实习|律所实习|审计实习|实践经历|实习经验|工作经验|职业经历|internships?|work\s+experience|professional\s+experience|employment|experience)",
     ),
     (
         "projects",
-        re.compile(
-            r"^(?:[\d一二三四五六七八九十]+[、.．\s]*)?"
-            r"(?:项目经历|项目经验|科研与项目经历|代表项目|projects?|project\s+experience)\s*[:：]?$",
-            re.IGNORECASE,
-        ),
+        r"(?:项目经历|项目经验|核心项目|科研与项目(?:经历)?|项目与科研|代表项目|研发项目|课题经历|学术项目|作品集|设计作品|调研报告|案例分析|projects?|project\s+experience|research\s*(?:&|and)?\s*projects?|portfolio)",
+    ),
+    (
+        "awards",
+        r"(?:荣誉奖项|获奖情况|竞赛获奖|奖项与荣誉|荣誉与奖项|所获奖项|获奖经历|奖学金(?:与荣誉)?|竞赛经历|awards?|honors?(?:\s*(?:&|and)\s*awards?)?)",
+    ),
+    (
+        "campus",
+        r"(?:校园实践|校园经历|学生工作|社团经历|社会实践|在校实践|组织经历|校园活动|学生干部(?:经历)?|campus(?:\s+experience|\s+activities)?|extracurricular(?:s|\s+activities)?|leadership)",
+    ),
+    (
+        "other",
+        r"(?:自我评价|个人总结|个人优势|综合评价|英语与证书|资格证书|执业资格|专业证书|证书情况|语言能力|论文发表|学术成果|科研成果|专利与论文|其他补充|其他信息|兴趣爱好|self[\s\-]*assessment|personal\s+summary|summary|publications?|certificates?)",
     ),
 )
+
+# Standalone heading pattern (allows optional trailing English subtitle like `教育背景 Education` or `证书与技能 / SKILLS`)
+SECTION_HEADING_PATTERNS: tuple[tuple[ResumeSectionType, re.Pattern[str]], ...] = tuple(
+    (
+        sec,
+        re.compile(
+            rf"^{core}(?:\s*[/|｜\-—]?\s*[A-Za-z][A-Za-z\s&/\-]{{1,28}})?\s*[:：]?$",
+            re.IGNORECASE,
+        ),
+    )
+    for sec, core in _SECTION_HEADING_CORE
+)
+
+# Inline heading + colon + content on the same line (e.g. `专业技能：熟悉 Python、FastAPI`)
+_INLINE_HEADING_PATTERNS: tuple[tuple[ResumeSectionType, re.Pattern[str]], ...] = tuple(
+    (
+        sec,
+        re.compile(
+            rf"^{core}\s*[:：]\s*(?P<rest>\S.+)$",
+            re.IGNORECASE,
+        ),
+    )
+    for sec, core in _SECTION_HEADING_CORE
+)
+
+_PERSONAL_HEADER_LINE_RE = re.compile(
+    r"(?:^(?:姓\s*名|求职意向|意向岗位|目标岗位|期望岗位|联系电话|手机号码?|电子邮箱|个人主页|政治面貌|出生年月|籍\s*贯|现居地?)\s*[:：])"
+    r"|(?:1[3-9]\d[\s\-]?\d{4}[\s\-]?\d{4}.*[@|｜])"
+    r"|(?:[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})"
+    r"|(?:(?:github\.com|gitee\.com|linkedin\.com|behance\.net|dribbble\.com|zcool\.com\.cn)/[A-Za-z0-9_.\-]+)",
+    re.IGNORECASE,
+)
+
+_SECTION_DISPLAY_TITLES: dict[str, str] = {
+    "education": "教育背景",
+    "skills": "专业技能",
+    "projects": "项目经历",
+    "internships": "实习经历",
+    "awards": "荣誉奖项",
+    "campus": "校园实践",
+    "other": "其他补充",
+}
 
 
 class ResumeValidationError(ValueError):
@@ -145,21 +216,36 @@ def _extract_pdf_text(file_bytes: bytes) -> str:
 def _extract_docx_text(file_bytes: bytes) -> str:
     doc = Document(io.BytesIO(file_bytes))
     lines: list[str] = []
-    for para in doc.paragraphs:
-        text = para.text.strip()
-        if text:
-            lines.append(text)
-    for table in doc.tables:
-        for row in table.rows:
-            cells = [cell.text.strip() for cell in row.cells if cell.text.strip()]
-            if cells:
-                lines.append(" | ".join(cells))
+    # Iterate paragraphs and tables in true XML document order so section headers stay aligned
+    for child in doc.element.body.iterchildren():
+        if isinstance(child, CT_P):
+            text = Paragraph(child, doc).text.strip()
+            if text:
+                lines.append(text)
+        elif isinstance(child, CT_Tbl):
+            tbl = Table(child, doc)
+            for row in tbl.rows:
+                dedup_cells: list[str] = []
+                for cell in row.cells:
+                    c_text = " ".join(
+                        ln.strip() for ln in cell.text.splitlines() if ln.strip()
+                    )
+                    if c_text and (not dedup_cells or dedup_cells[-1] != c_text):
+                        dedup_cells.append(c_text)
+                if dedup_cells:
+                    lines.append(" | ".join(dedup_cells))
     return clean_plain_text("\n".join(lines))
 
 
+def _normalize_heading_candidate(line: str) -> str:
+    stripped = line.strip().strip(_HEADING_DECOR_STRIP)
+    stripped = _HEADING_PREFIX_RE.sub("", stripped).strip().strip(_HEADING_DECOR_STRIP)
+    return stripped
+
+
 def _detect_section_heading(line: str) -> ResumeSectionType | None:
-    stripped = line.strip().strip("#*=-—·• ")
-    if not stripped or len(stripped) > 40:
+    stripped = _normalize_heading_candidate(line)
+    if not stripped or len(stripped) > 44:
         return None
     for sec_type, pattern in SECTION_HEADING_PATTERNS:
         if pattern.match(stripped):
@@ -167,39 +253,119 @@ def _detect_section_heading(line: str) -> ResumeSectionType | None:
     return None
 
 
+def _detect_inline_section_heading(line: str) -> tuple[ResumeSectionType, str] | None:
+    stripped = _normalize_heading_candidate(line)
+    if not stripped or len(stripped) > 220:
+        return None
+    for sec_type, pattern in _INLINE_HEADING_PATTERNS:
+        m = pattern.match(stripped)
+        if m:
+            rest = m.group("rest").strip()
+            if rest:
+                return sec_type, rest
+    return None
+
+
+def _is_personal_header_line(line: str, *, seen_formal_section: bool) -> bool:
+    if not seen_formal_section:
+        return True
+    # Catch stray contact/intention header lines (e.g., from floating header boxes) if short
+    if len(line) <= 95 and _PERSONAL_HEADER_LINE_RE.search(line):
+        # Do not misclassify project descriptions that mention GitHub repo links alongside tech verbs
+        if any(
+            kw in line
+            for kw in ("实现", "负责", "设计", "开发", "搭建", "优化", "基于", "采用")
+        ):
+            return False
+        return True
+    return False
+
+
 def _segment_resume_text(
     cleaned_text: str,
 ) -> tuple[tuple[ResumeChunk, ...], dict[ResumeSectionType, list[str]]]:
     sections: dict[ResumeSectionType, list[str]] = {
-        "summary": [],
-        "education": [],
-        "skills": [],
-        "projects": [],
-        "internships": [],
+        sec: [] for sec in ALL_RESUME_SECTIONS
     }
 
-    current_section: ResumeSectionType = "summary"
+    current_section: ResumeSectionType = "header"
+    seen_formal_section = False
     chunks: list[ResumeChunk] = []
 
     for raw_line in cleaned_text.split("\n"):
         line = raw_line.strip()
         if not line:
             continue
+
         heading_sec = _detect_section_heading(line)
         if heading_sec is not None:
             current_section = heading_sec
+            seen_formal_section = True
             continue
 
-        sections[current_section].append(line)
+        inline_match = _detect_inline_section_heading(line)
+        if inline_match is not None:
+            current_section, inline_rest = inline_match
+            seen_formal_section = True
+            sections[current_section].append(inline_rest)
+            chunks.append(
+                ResumeChunk(
+                    chunk_id=f"r{len(chunks) + 1}",
+                    section=current_section,
+                    text=inline_rest,
+                )
+            )
+            continue
+
+        target_sec: ResumeSectionType = (
+            "header"
+            if _is_personal_header_line(line, seen_formal_section=seen_formal_section)
+            else current_section
+        )
+        sections[target_sec].append(line)
         chunks.append(
             ResumeChunk(
                 chunk_id=f"r{len(chunks) + 1}",
-                section=current_section,
+                section=target_sec,
                 text=line,
             )
         )
 
     return tuple(chunks), sections
+
+
+def resegment_resume_chunks(
+    existing_chunks: Sequence[Mapping[str, Any]],
+) -> tuple[tuple[ResumeChunk, ...], dict[ResumeSectionType, list[str]]]:
+    """Re-run section segmentation over existing stored chunks (for one-click re-parse)."""
+    reconstructed_lines: list[str] = []
+    last_formal_sec: str | None = None
+
+    for ch in existing_chunks:
+        sec = str(ch.get("section") or "").strip()
+        txt = str(ch.get("text") or "").strip()
+        if not txt:
+            continue
+        # Preserve already-established formal section boundaries while allowing embedded
+        # sub-headings (like `荣誉奖项`, `证书与技能`, `校园实践` previously stuck inside `projects`)
+        # to split cleanly into their own sections!
+        if (
+            sec in _SECTION_DISPLAY_TITLES
+            and sec != last_formal_sec
+            and _detect_section_heading(txt) is None
+            and _detect_inline_section_heading(txt) is None
+            and not _is_personal_header_line(txt, seen_formal_section=False
+                if (last_formal_sec is None and _PERSONAL_HEADER_LINE_RE.search(txt))
+                else True
+            )
+        ):
+            reconstructed_lines.append(_SECTION_DISPLAY_TITLES[sec])
+            last_formal_sec = sec
+        elif sec in ("header", "summary"):
+            last_formal_sec = None
+        reconstructed_lines.append(txt)
+
+    return _segment_resume_text(clean_plain_text("\n".join(reconstructed_lines)))
 
 
 def parse_resume_bytes(

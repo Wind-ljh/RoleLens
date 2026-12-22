@@ -247,9 +247,12 @@ class EvidenceVerifier:
         v_degree: VerifiedStringRequirement | None = None
         if hr.degree is not None:
             ev = _tally(self.verify_quote(chunks, hr.degree.source_chunk_id, hr.degree.quote))
+            is_ok = ev.status == "verified"
             v_degree = VerifiedStringRequirement(
                 raw_value=hr.degree.value,
-                effective_value=hr.degree.value if ev.status == "verified" else None,
+                effective_value=hr.degree.value if is_ok else None,
+                gate_status="verified" if is_ok else "unknown",
+                gate_value=hr.degree.value if is_ok else "unknown",
                 source_chunk_id=hr.degree.source_chunk_id,
                 quote=hr.degree.quote,
                 evidence=ev,
@@ -264,11 +267,12 @@ class EvidenceVerifier:
                     hr.graduation_cohort.quote,
                 )
             )
+            is_ok = ev.status == "verified"
             v_cohort = VerifiedStringRequirement(
                 raw_value=hr.graduation_cohort.value,
-                effective_value=(
-                    hr.graduation_cohort.value if ev.status == "verified" else None
-                ),
+                effective_value=hr.graduation_cohort.value if is_ok else None,
+                gate_status="verified" if is_ok else "unknown",
+                gate_value=hr.graduation_cohort.value if is_ok else "unknown",
                 source_chunk_id=hr.graduation_cohort.source_chunk_id,
                 quote=hr.graduation_cohort.quote,
                 evidence=ev,
@@ -283,11 +287,12 @@ class EvidenceVerifier:
                     hr.min_internship_months.quote,
                 )
             )
+            is_ok = ev.status == "verified"
             v_months = VerifiedIntRequirement(
                 raw_value=hr.min_internship_months.value,
-                effective_value=(
-                    hr.min_internship_months.value if ev.status == "verified" else None
-                ),
+                effective_value=hr.min_internship_months.value if is_ok else None,
+                gate_status="verified" if is_ok else "unknown",
+                gate_value=str(hr.min_internship_months.value) if is_ok else "unknown",
                 source_chunk_id=hr.min_internship_months.source_chunk_id,
                 quote=hr.min_internship_months.quote,
                 evidence=ev,

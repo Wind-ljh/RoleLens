@@ -1,0 +1,384 @@
+/**
+ * 职镜 RoleLens 前端类型化 API 请求层（对齐最新后端 FastAPI 路由）。
+ * 所有路径、方法与请求/响应类型均以 `frontend/src/types/api.ts` 为唯一契约。
+ */
+import type {
+  AdminFeedbackListResponse,
+  AdminFeedbackReviewResponse,
+  AdminInterviewListResponse,
+  AdminInterviewReviewResponse,
+  AdminPendingSummary,
+  AdminReviewDecisionRequest,
+  AdminStatusFilter,
+  AuthLoginRequest,
+  AuthMeResponse,
+  AuthRegisterRequest,
+  AuthTokenResponse,
+  CompanyDetailResponse,
+  FavoritesResponse,
+  FeedbackRequest,
+  FeedbackResponse,
+  HealthStatus,
+  InterviewQuestionCreateRequest,
+  InterviewQuestionCreateResponse,
+  JobDetail,
+  JobListResponse,
+  LoginCodeRequest,
+  MatchEvidenceDetail,
+  MessageResponse,
+  ProductFeedbackCreateRequest,
+  ProductFeedbackItem,
+  ProductFeedbackListResponse,
+  RecommendationRequest,
+  RecommendationResponse,
+  ResetPasswordRequest,
+  ResumeDeleteResponse,
+  ResumeDetail,
+  ResumeListResponse,
+  ResumePatchRequest,
+  SendCodeRequest,
+  SendCodeResponse,
+  SessionStateResponse,
+  SkillGapResponse,
+  SourceWaterlineResponse,
+  UserProfile,
+  UserProfilePatchRequest,
+} from "../types/api";
+import { clearAuthToken, loadAuthToken, saveAuthToken } from "./storage";
+
+const API_BASE: string = import.meta.env.VITE_API_BASE_URL ?? "";
+
+let onUnauthorizedCallback: (() => void) | null = null;
+
+export function setUnauthorizedHandler(fn: (() => void) | null): void {
+  onUnauthorizedCallback = fn;
+}
+
+export function notifyUnauthorized(): void {
+  clearAuthToken();
+  onUnauthorizedCallback?.();
+}
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly detail: unknown;
+
+  constructor(status: number, detail: unknown) {
+    super(typeof detail === "string" ? detail : `HTTP ${status}`);
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+/**
+ * 将登录/注册场景的后端错误（字符串、校验数组或网络中断）转换为清晰可读的中文提示。
+ */
+export function formatAuthError(err: unknown, mode: "login" | "register"): string {
+  if (err instanceof ApiError) {
+    if (
+      err.status === 0 ||
+      err.status === 502 ||
+      err.status === 503 ||
+      err.status === 504
+    ) {
+      return "服务器连接异常，请确认后端服务已启动后重试。";
+    }
+
+    if (typeof err.detail === "string" && err.detail.trim()) {
+      return err.detail.trim();
+    }
+
+    if (Array.isArray(err.detail) && err.detail.length > 0) {
+      const first = err.detail[0] as {
+        loc?: unknown[];
+        type?: string;
+        msg?: string;
+        ctx?: { min_length?: number; max_length?: number };
+      };
+      const field = Array.isArray(first.loc)
+        ? String(first.loc[first.loc.length - 1] ?? "")
+        : "";
+      if (field === "password") {
+        if (first.type === "string_too_short") {
+          const minLen = first.ctx?.min_length ?? 6;
+          return `密码长度需至少 ${minLen} 位字符。`;
+        }
+        if (first.type === "string_too_long") {
+          return "密码长度超出允许范围，请适当缩短。";
+        }
+        return "请输入有效的密码。";
+      }
+      if (field === "email") {
+        return "请输入有效的邮箱地址。";
+      }
+      if (field === "nickname") {
+        return "昵称长度超出限制，请精简后重试。";
+      }
+      return "输入信息格式有误，请检查邮箱与密码后重试。";
+    }
+
+    if (
+      err.detail &&
+      typeof err.detail === "object" &&
+      "message" in err.detail &&
+      typeof (err.detail as { message?: unknown }).message === "string"
+    ) {
+      const msg = (err.detail as { message: string }).message.trim();
+      if (msg) return msg;
+    }
+
+    if (err.status >= 500) {
+      return "服务处理异常，请稍后重试。";
+    }
+  }
+
+  return mode === "login"
+    ? "登录失败，请检查邮箱和密码后重试。"
+    : "注册失败，请检查输入信息后重试。";
+}
+
+type Query = Record<string, string | number | boolean | null | undefined>;
+
+function buildUrl(path: string, query?: Query): string {
+  const params = new URLSearchParams();
+  for (const [k, v] of Object.entries(query ?? {})) {
+    if (v !== null && v !== undefined && v !== "") params.set(k, String(v));
+  }
+  const qs = params.toString();
+  return `${API_BASE}${path}${qs ? `?${qs}` : ""}`;
+}
+
+const AUTH_NO_REFRESH_PATHS = new Set<string>([
+  "/api/auth/login",
+  "/api/auth/login-code",
+  "/api/auth/register",
+  "/api/auth/send-code",
+  "/api/auth/reset-password",
+  "/api/auth/refresh",
+  "/api/auth/logout",
+]);
+
+let inFlightRefreshPromise: Promise<AuthTokenResponse | null> | null = null;
+
+/**
+ * Single-flight silent session refresh backed by the `HttpOnly` Refresh Token cookie.
+ * Concurrent 401 responses share one `/api/auth/refresh` request to avoid rotation races.
+ */
+export function refreshSessionSingleFlight(): Promise<AuthTokenResponse | null> {
+  if (inFlightRefreshPromise) return inFlightRefreshPromise;
+  inFlightRefreshPromise = (async () => {
+    try {
+      const resp = await fetch(`${API_BASE}/api/auth/refresh`, {
+        method: "POST",
+        credentials: "include",
+      });
+      if (!resp.ok) return null;
+      const data = (await resp.json()) as AuthTokenResponse;
+      if (!data?.access_token) return null;
+      saveAuthToken(data.access_token);
+      return data;
+    } catch {
+      return null;
+    } finally {
+      inFlightRefreshPromise = null;
+    }
+  })();
+  return inFlightRefreshPromise;
+}
+
+async function request<T>(
+  method: "GET" | "POST" | "PATCH" | "DELETE",
+  path: string,
+  options: {
+    query?: Query;
+    json?: unknown;
+    form?: FormData;
+    _retried?: boolean;
+  } = {},
+): Promise<T> {
+  const headers: Record<string, string> = {};
+  const token = loadAuthToken();
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  let body: BodyInit | undefined;
+  if (options.form) {
+    body = options.form;
+  } else if (options.json !== undefined) {
+    headers["Content-Type"] = "application/json";
+    body = JSON.stringify(options.json);
+  }
+  let resp: Response;
+  try {
+    resp = await fetch(buildUrl(path, options.query), {
+      method,
+      headers,
+      body,
+      credentials: "include",
+    });
+  } catch {
+    throw new ApiError(0, "无法连接到服务器，请确认后端服务已启动后重试。");
+  }
+  if (!resp.ok) {
+    if (
+      resp.status === 401 &&
+      !options._retried &&
+      !AUTH_NO_REFRESH_PATHS.has(path)
+    ) {
+      const refreshed = await refreshSessionSingleFlight();
+      if (refreshed) {
+        return request<T>(method, path, { ...options, _retried: true });
+      }
+      notifyUnauthorized();
+    } else if (
+      resp.status === 401 &&
+      !AUTH_NO_REFRESH_PATHS.has(path)
+    ) {
+      notifyUnauthorized();
+    }
+
+    let detail: unknown = null;
+    try {
+      detail = ((await resp.json()) as { detail?: unknown }).detail ?? null;
+    } catch {
+      detail = null;
+    }
+    throw new ApiError(resp.status, detail);
+  }
+  return (await resp.json()) as T;
+}
+
+export interface ListJobsParams {
+  page?: number;
+  page_size?: number;
+  source_platform?: string | null;
+  source_type?: string | null;
+  category?: string | null;
+  keyword?: string | null;
+  /** 3 / 7 / 14 / 30；不传表示全部 */
+  published_within_days?: number | null;
+}
+
+export const api = {
+  health: () => request<HealthStatus>("GET", "/health"),
+
+  // Auth (JWT + SMTP email verification + Refresh Token rotation)
+  sendCode: (req: SendCodeRequest) =>
+    request<SendCodeResponse>("POST", "/api/auth/send-code", { json: req }),
+  register: (req: AuthRegisterRequest) =>
+    request<AuthTokenResponse>("POST", "/api/auth/register", { json: req }),
+  login: (req: AuthLoginRequest) =>
+    request<AuthTokenResponse>("POST", "/api/auth/login", { json: req }),
+  loginWithCode: (req: LoginCodeRequest) =>
+    request<AuthTokenResponse>("POST", "/api/auth/login-code", { json: req }),
+  resetPassword: (req: ResetPasswordRequest) =>
+    request<MessageResponse>("POST", "/api/auth/reset-password", { json: req }),
+  refresh: () => refreshSessionSingleFlight(),
+  logout: () => request<MessageResponse>("POST", "/api/auth/logout"),
+  authMe: () => request<AuthMeResponse>("GET", "/api/auth/me"),
+
+  // Jobs（普通列表绝不触发 Reranker）
+  listJobs: (params: ListJobsParams = {}) =>
+    request<JobListResponse>("GET", "/api/jobs", { query: { ...params } }),
+  getJob: (jobId: string) => request<JobDetail>("GET", `/api/jobs/${jobId}`),
+
+  // Resumes（多版本管理）
+  listResumes: () => request<ResumeListResponse>("GET", "/api/resumes"),
+  uploadResume: (
+    file: File,
+    fields: { major?: string; graduation_cohort?: string; version_label?: string } = {},
+  ) => {
+    const form = new FormData();
+    form.append("file", file);
+    for (const [k, v] of Object.entries(fields)) {
+      if (v) form.append(k, v);
+    }
+    return request<ResumeDetail>("POST", "/api/resumes/upload", { form });
+  },
+  getResume: (resumeId: string) => request<ResumeDetail>("GET", `/api/resumes/${resumeId}`),
+  patchResume: (resumeId: string, patch: ResumePatchRequest) =>
+    request<ResumeDetail>("PATCH", `/api/resumes/${resumeId}`, { json: patch }),
+  activateResume: (resumeId: string) =>
+    request<ResumeDetail>("POST", `/api/resumes/${resumeId}/activate`),
+  reparseResume: (resumeId: string) =>
+    request<ResumeDetail>("POST", `/api/resumes/${resumeId}/reparse`),
+  deleteResume: (resumeId: string) =>
+    request<ResumeDeleteResponse>("DELETE", `/api/resumes/${resumeId}`),
+
+  // Profile
+  getProfile: () => request<UserProfile>("GET", "/api/profile"),
+  patchProfile: (patch: UserProfilePatchRequest) =>
+    request<UserProfile>("PATCH", "/api/profile", { json: patch }),
+  completeOnboarding: (patch?: UserProfilePatchRequest) =>
+    request<UserProfile>("POST", "/api/profile/onboarding/complete", {
+      json: patch ?? {},
+    }),
+
+  // Recommendations & evidence
+  recommend: (req: RecommendationRequest) =>
+    request<RecommendationResponse>("POST", "/api/recommendations", { json: req }),
+  getEvidence: (jobId: string, resumeId: string) =>
+    request<MatchEvidenceDetail>("GET", `/api/recommendations/${jobId}/evidence`, {
+      query: { resume_id: resumeId },
+    }),
+
+  // Job feedback & favorites
+  submitFeedback: (req: FeedbackRequest) =>
+    request<FeedbackResponse>("POST", "/api/feedback", { json: req }),
+  listFavorites: () => request<FavoritesResponse>("GET", "/api/favorites"),
+  removeFavorite: (jobId: string) =>
+    request<{ job_id: string; removed: boolean; remaining_favorites: number }>(
+      "DELETE",
+      `/api/favorites/${jobId}`,
+    ),
+
+  // Meta
+  getWaterline: () => request<SourceWaterlineResponse>("GET", "/api/meta/waterline"),
+
+  // Companies & interview questions
+  getCompanyDetail: (name: string) =>
+    request<CompanyDetailResponse>("GET", "/api/companies/detail", { query: { name } }),
+  shareInterviewQuestion: (req: InterviewQuestionCreateRequest) =>
+    request<InterviewQuestionCreateResponse>("POST", "/api/companies/questions", { json: req }),
+
+  // Product support feedback
+  submitSupportFeedback: (req: ProductFeedbackCreateRequest) =>
+    request<ProductFeedbackItem>("POST", "/api/support-feedback", { json: req }),
+  listMySupportFeedback: () =>
+    request<ProductFeedbackListResponse>("GET", "/api/support-feedback/mine"),
+
+  // Copilot helpers
+  getSkillGap: (resumeId?: string | null) =>
+    request<SkillGapResponse>("GET", "/api/copilot/skill-gap", {
+      query: { resume_id: resumeId ?? undefined },
+    }),
+  getCopilotSession: (sessionId: string) =>
+    request<SessionStateResponse>("GET", `/api/copilot/sessions/${sessionId}`),
+
+  // Admin review workbench
+  getAdminPendingSummary: () =>
+    request<AdminPendingSummary>("GET", "/api/admin/pending-summary"),
+  listAdminFeedbacks: (status: AdminStatusFilter = "pending") =>
+    request<AdminFeedbackListResponse>("GET", "/api/admin/feedbacks", {
+      query: { status },
+    }),
+  reviewAdminFeedback: (feedbackId: string, body: AdminReviewDecisionRequest) =>
+    request<AdminFeedbackReviewResponse>(
+      "POST",
+      `/api/admin/feedbacks/${feedbackId}/review`,
+      { json: body },
+    ),
+  listAdminInterviewSubmissions: (status: AdminStatusFilter = "pending") =>
+    request<AdminInterviewListResponse>("GET", "/api/admin/interview-submissions", {
+      query: { status },
+    }),
+  reviewAdminInterviewSubmission: (
+    submissionId: string,
+    body: AdminReviewDecisionRequest,
+  ) =>
+    request<AdminInterviewReviewResponse>(
+      "POST",
+      `/api/admin/interview-submissions/${submissionId}/review`,
+      { json: body },
+    ),
+};

@@ -12,6 +12,8 @@ Features:
 
 from __future__ import annotations
 
+import asyncio
+import gc
 import json
 import re
 from collections.abc import Sequence
@@ -25,7 +27,7 @@ import numpy as np
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.app.models.job import JobEmbedding
+from backend.app.models.job import Job, JobEmbedding
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_TAXONOMY_PATH = REPO_ROOT / "config" / "skill_taxonomy.json"
@@ -266,6 +268,77 @@ class BM25JobIndex:
             return False
         self.load(index_dir)
         return True
+
+    def clear_internal_buffers(self) -> None:
+        """Sever internal bm25s matrix references to accelerate 2C2G memory reclamation."""
+        self._retriever = None
+        self._doc_ids = []
+
+
+class BM25IndexManager:
+    """2C2G memory-safe process-local bm25s index manager.
+
+    Uses an `asyncio.Lock` to serialize index rebuilds, atomically swaps the active
+    `BM25JobIndex` reference, explicitly deletes the previous instance, and triggers
+    `gc.collect()` to prevent transient memory spikes.
+    """
+
+    def __init__(self, tokenizer: TechAwareTokenizer | None = None) -> None:
+        self._tokenizer = tokenizer or TechAwareTokenizer()
+        self._lock = asyncio.Lock()
+        self._current_index: BM25JobIndex | None = None
+        self._generation: int = 0
+
+    @property
+    def current_index(self) -> BM25JobIndex | None:
+        return self._current_index
+
+    @property
+    def version(self) -> str | None:
+        return self._current_index.version if self._current_index is not None else None
+
+    async def refresh_from_docs(
+        self,
+        docs: Sequence[tuple[str, str]],
+    ) -> str:
+        async with self._lock:
+            self._generation += 1
+            next_version = f"v{self._generation}"
+            new_index = BM25JobIndex(tokenizer=self._tokenizer)
+            new_index.build(docs, version=next_version)
+
+            old_index = self._current_index
+            self._current_index = new_index
+
+            if old_index is not None:
+                old_index.clear_internal_buffers()
+                del old_index
+                gc.collect()
+
+            return next_version
+
+    async def refresh_from_session(self, db_session: AsyncSession) -> str:
+        stmt = (
+            select(Job.id, Job.title, Job.description_clean)
+            .where(Job.is_active.is_(True))
+            .order_by(Job.created_at.asc())
+        )
+        rows = (await db_session.execute(stmt)).all()
+        docs = [
+            (str(job_id), f"{title}\n{desc_clean}".strip())
+            for job_id, title, desc_clean in rows
+        ]
+        return await self.refresh_from_docs(docs)
+
+
+_default_bm25_manager: BM25IndexManager | None = None
+
+
+def get_bm25_manager() -> BM25IndexManager:
+    global _default_bm25_manager
+    if _default_bm25_manager is None:
+        _default_bm25_manager = BM25IndexManager()
+    return _default_bm25_manager
 
 
 class EmbeddingProvider(Protocol):
