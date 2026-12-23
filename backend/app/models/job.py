@@ -74,6 +74,15 @@ class Job(Base):
         Index("ix_jobs_source_type", "source_type"),
         Index("ix_jobs_extraction_status", "extraction_status"),
         Index("ix_jobs_published_at", "published_at"),
+        Index(
+            "ix_jobs_active_title_trgm", "title", postgresql_using="gin",
+            postgresql_ops={"title": "gin_trgm_ops"}, postgresql_where=text("is_active IS TRUE"),
+        ).ddl_if(dialect="postgresql"),
+        Index(
+            "ix_jobs_active_company", text("lower(trim(company_name))"),
+            postgresql_where=text("is_active IS TRUE"),
+        ),
+        Index("ix_jobs_active_updated", "updated_at", postgresql_where=text("is_active IS TRUE")),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -199,6 +208,7 @@ class JobSourceLink(Base):
     """Many-to-many association between normalized jobs and raw job_sources."""
 
     __tablename__ = "job_source_links"
+    __table_args__ = (Index("ix_job_source_links_source_job", "source_id", "job_id"),)
 
     job_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),

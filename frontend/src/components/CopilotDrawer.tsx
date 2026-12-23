@@ -536,8 +536,10 @@ export function CopilotDrawer({
     );
   }, []);
 
-  // Abort cleanly on unmount to prevent memory leaks & cross-talk
+  // Wait for the initial StrictMode cleanup before starting a billable auto-send.
+  const [ready, setReady] = useState(false);
   useEffect(() => {
+    setReady(true);
     return () => {
       abortRef.current?.abort();
       abortRef.current = null;
@@ -789,7 +791,7 @@ export function CopilotDrawer({
 
   // React to embedded page trigger clicks and isolate job switches cleanly
   useEffect(() => {
-    if (!open) return;
+    if (!open || !ready) return;
     const nextJobKey = context.jobId ?? null;
     const prevJobKey = activeJobKeyRef.current;
     const jobChanged =
@@ -867,7 +869,7 @@ export function CopilotDrawer({
     if (context.initialPrompt) {
       setInputValue(context.initialPrompt);
     }
-  }, [open, context, effectiveResumeId, sendCopilotRequest, enterMockInterviewMode]);
+  }, [ready, open, context, effectiveResumeId, sendCopilotRequest, enterMockInterviewMode]);
 
   const contextLabel = useMemo(() => {
     const parts: string[] = [];

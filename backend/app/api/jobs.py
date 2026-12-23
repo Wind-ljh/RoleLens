@@ -7,7 +7,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import load_only, selectinload
 
 from backend.app.core.database import get_db_session
 from backend.app.models.job import Job, JobSource, JobSourceLink
@@ -81,15 +81,33 @@ async def list_jobs(
     eff_pub_expr = effective_published_at_expr()
     if published_within_days is not None:
         cutoff_utc = utc_cutoff_for_days(published_within_days)
-        stmt = stmt.where(eff_pub_expr.is_not(None), eff_pub_expr >= cutoff_utc)
+        # The comparison already excludes NULL; evaluate the correlated MAX only once here.
+        stmt = stmt.where(eff_pub_expr >= cutoff_utc)
 
-    filtered_subq = stmt.subquery()
-    count_stmt = select(func.count(func.distinct(filtered_subq.c.id)))
+    # Platform filtering uses EXISTS, so the outer query still has one row per job.
+    count_stmt = stmt.with_only_columns(func.count(), maintain_column_froms=True)
     total = (await db.execute(count_stmt)).scalar_one()
 
     paged_stmt = (
         stmt.options(
-            selectinload(Job.source_links).selectinload(JobSourceLink.source)
+            load_only(
+                Job.id,
+                Job.title,
+                Job.company_name,
+                Job.city,
+                Job.category,
+                Job.source_type,
+                Job.extraction_status,
+                Job.salary_raw,
+                Job.published_at,
+                Job.created_at,
+                raiseload=True,
+            ),
+            selectinload(Job.source_links)
+            .joinedload(JobSourceLink.source)
+            .load_only(
+                JobSource.source_platform, JobSource.url, JobSource.published_at, raiseload=True
+            ),
         )
         .order_by(eff_pub_expr.desc().nullslast(), Job.created_at.desc())
         .offset((page - 1) * page_size)

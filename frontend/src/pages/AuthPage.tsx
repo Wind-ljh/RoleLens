@@ -499,10 +499,10 @@ export function AuthPage({
                   type="button"
                   onClick={() => switchView("login")}
                   className={cn(
-                    "py-2 rounded-lg transition-all",
+                    "py-2 rounded-lg transition-all border",
                     view === "login"
-                      ? "bg-white text-slate-900 font-semibold border border-[#E5E7EB]"
-                      : "text-slate-500 hover:text-slate-800",
+                      ? "bg-white text-slate-900 font-semibold border-[#E5E7EB] shadow-sm"
+                      : "border-transparent text-slate-500 hover:text-slate-800",
                   )}
                 >
                   账号登录
@@ -511,10 +511,10 @@ export function AuthPage({
                   type="button"
                   onClick={() => switchView("register")}
                   className={cn(
-                    "py-2 rounded-lg transition-all",
+                    "py-2 rounded-lg transition-all border",
                     view === "register"
-                      ? "bg-white text-slate-900 font-semibold border border-[#E5E7EB]"
-                      : "text-slate-500 hover:text-slate-800",
+                      ? "bg-white text-slate-900 font-semibold border-[#E5E7EB] shadow-sm"
+                      : "border-transparent text-slate-500 hover:text-slate-800",
                   )}
                 >
                   新用户注册
@@ -584,12 +584,13 @@ export function AuthPage({
             <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-3.5">
               {view === "register" && (
                 <div className="flex flex-col gap-1.5">
-                  <label className="text-xs font-medium text-slate-700">
+                  <label htmlFor="auth-nickname" className="text-xs font-medium text-slate-700">
                     昵称（选填）
                   </label>
                   <div className="relative">
                     <User className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
                     <Input
+                      id="auth-nickname"
                       value={nickname}
                       onChange={(e) => setNickname(e.target.value)}
                       placeholder="例如：林同学（留空将自动取邮箱前缀）"
@@ -600,10 +601,11 @@ export function AuthPage({
               )}
 
               <div className="flex flex-col gap-1.5">
-                <label className="text-xs font-medium text-slate-700">邮箱</label>
+                <label htmlFor="auth-email" className="text-xs font-medium text-slate-700">邮箱</label>
                 <div className="relative">
                   <Mail className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
                   <Input
+                    id="auth-email"
                     type="email"
                     autoComplete="email"
                     value={email}
@@ -613,7 +615,7 @@ export function AuthPage({
                   />
                 </div>
                 {view === "register" && (
-                  <p className="text-[11px] text-slate-400">
+                  <p className="text-[11px] text-slate-500">
                     支持 QQ / 163 / Outlook / Gmail 及高校 .edu.cn 邮箱
                   </p>
                 )}
@@ -621,13 +623,14 @@ export function AuthPage({
 
               {needsCodeInput && (
                 <div className="flex flex-col gap-1.5">
-                  <label className="text-xs font-medium text-slate-700">
+                  <label htmlFor="auth-code" className="text-xs font-medium text-slate-700">
                     邮箱验证码
                   </label>
                   <div className="flex items-center gap-2">
                     <div className="relative flex-1">
                       <KeyRound className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
                       <Input
+                        id="auth-code"
                         inputMode="numeric"
                         maxLength={6}
                         value={code}
@@ -658,12 +661,13 @@ export function AuthPage({
 
               {needsPasswordInput && (
                 <div className="flex flex-col gap-1.5">
-                  <label className="text-xs font-medium text-slate-700">
+                  <label htmlFor="auth-password" className="text-xs font-medium text-slate-700">
                     {view === "reset" ? "新密码" : "密码"}
                   </label>
                   <div className="relative">
                     <Lock className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
                     <Input
+                      id="auth-password"
                       type="password"
                       autoComplete={
                         view === "login" ? "current-password" : "new-password"
@@ -679,7 +683,7 @@ export function AuthPage({
                     />
                   </div>
                   {(view === "register" || view === "reset") && (
-                    <p className="text-[11px] text-slate-400">
+                    <p className="text-[11px] text-slate-500">
                       至少 {MIN_PASSWORD_LENGTH} 位字符，建议包含字母与数字
                     </p>
                   )}
@@ -689,8 +693,10 @@ export function AuthPage({
               {view !== "reset" && (
                 <button
                   type="button"
+                  role="checkbox"
+                  aria-checked={rememberMe}
                   onClick={() => setRememberMe((prev) => !prev)}
-                  className="inline-flex items-center gap-2 text-[11px] text-slate-600 select-none w-fit"
+                  className="inline-flex items-center gap-2 py-1 text-[11px] text-slate-600 select-none w-fit"
                 >
                   <span
                     className={cn(
@@ -730,7 +736,7 @@ export function AuthPage({
               <Button
                 type="submit"
                 disabled={submitting}
-                className="h-11 sm:h-10 text-xs font-bold bg-[#00E599] hover:bg-[#00d18b] text-[#031A16] mt-0.5 active:scale-[0.98]"
+                className="h-11 sm:h-10 text-xs font-bold mt-0.5 active:scale-[0.98]"
               >
                 {submitting
                   ? view === "register"

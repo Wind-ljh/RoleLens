@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import secrets
@@ -613,7 +614,7 @@ async def ensure_demo_account(db: AsyncSession) -> tuple[User, UserProfile]:
             email=DEMO_EMAIL,
             canonical_email=normalize_email(DEMO_EMAIL),
             email_verified=True,
-            password_hash=hash_password(DEMO_PASSWORD),
+            password_hash=await asyncio.to_thread(hash_password, DEMO_PASSWORD),
             nickname=DEMO_NICKNAME,
         )
         db.add(demo_user)

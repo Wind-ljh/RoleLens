@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from sqlalchemy import delete, desc, func, select
+from sqlalchemy import Select, delete, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -57,17 +57,13 @@ def get_reranker_provider(
     )
 
 
-async def _get_latest_job_version_id(
-    db: AsyncSession, job_id: uuid.UUID
-) -> uuid.UUID | None:
-    stmt = (
+def _latest_job_version_stmt() -> Select[tuple[uuid.UUID]]:
+    return (
         select(JobVersion.id)
         .join(JobSourceLink, JobSourceLink.source_id == JobVersion.source_id)
-        .where(JobSourceLink.job_id == job_id)
         .order_by(desc(JobVersion.version_no), desc(JobVersion.created_at))
         .limit(1)
     )
-    return (await db.execute(stmt)).scalar_one_or_none()
 
 
 @router.post("/recommendations", response_model=RecommendationResponse)
@@ -93,9 +89,7 @@ async def create_recommendations(
 
     resume = (
         await db.execute(
-            select(Resume)
-            .where(Resume.id == req.resume_id, Resume.user_id == user.id)
-            .options(selectinload(Resume.embeddings))
+            select(Resume).where(Resume.id == req.resume_id, Resume.user_id == user.id)
         )
     ).scalar_one_or_none()
     if resume is None:
@@ -174,18 +168,29 @@ async def submit_feedback(
     if job is None:
         raise HTTPException(status_code=404, detail=f"Job {req.job_id} not found")
 
-    saved_version_id: uuid.UUID | None = None
+    fb = None
     if req.action == "saved":
-        saved_version_id = await _get_latest_job_version_id(db, req.job_id)
+        # Serialize saves for this user, including the first save when no feedback row exists.
+        await db.execute(select(UserProfile.id).where(UserProfile.id == user.id).with_for_update())
+        fb = (await db.execute(
+            select(UserFeedback)
+            .where(
+                UserFeedback.user_id == user.id,
+                UserFeedback.job_id == req.job_id,
+                UserFeedback.action == "saved",
+            )
+            .order_by(desc(UserFeedback.created_at))
+            .limit(1)
+            .with_for_update()
+        )).scalar_one_or_none()
 
-    fb = UserFeedback(
-        user_id=user.id,
-        job_id=req.job_id,
-        action=req.action,
-        reason_tags=req.reason_tags,
-        saved_version_id=saved_version_id,
-    )
-    db.add(fb)
+    if fb is None:
+        fb = UserFeedback(user_id=user.id, job_id=req.job_id, action=req.action)
+        db.add(fb)
+    if req.action == "saved":
+        stmt = _latest_job_version_stmt().where(JobSourceLink.job_id == req.job_id)
+        fb.saved_version_id = (await db.execute(stmt)).scalar_one_or_none()
+    fb.reason_tags = req.reason_tags
     await db.commit()
     return FeedbackResponse(
         id=fb.id,
@@ -203,9 +208,25 @@ async def list_favorites(
     user: UserProfile = Depends(get_current_user),
     db: AsyncSession = Depends(get_db_session),
 ) -> FavoritesResponse:
+    latest_version = (
+        _latest_job_version_stmt()
+        .where(JobSourceLink.job_id == Job.id)
+        .scalar_subquery()
+    )
     rows = (
         await db.execute(
-            select(UserFeedback, Job)
+            select(
+                UserFeedback.id.label("feedback_id"),
+                UserFeedback.created_at,
+                UserFeedback.saved_version_id,
+                Job.id.label("job_id"),
+                Job.title,
+                Job.company_name,
+                Job.city,
+                Job.salary_raw,
+                latest_version.label("latest_version_id"),
+            )
+            .select_from(UserFeedback)
             .join(Job, Job.id == UserFeedback.job_id)
             .where(
                 UserFeedback.user_id == user.id,
@@ -217,28 +238,26 @@ async def list_favorites(
 
     items: list[FavoriteJobItem] = []
     seen_job_ids: set[uuid.UUID] = set()
-    for fb, job in rows:
-        if job.id in seen_job_ids:
+    for row in rows:
+        if row.job_id in seen_job_ids:
             continue
-        seen_job_ids.add(job.id)
-        latest_vid = await _get_latest_job_version_id(db, job.id)
-        version_changed = bool(
-            fb.saved_version_id is not None
-            and latest_vid is not None
-            and fb.saved_version_id != latest_vid
-        )
+        seen_job_ids.add(row.job_id)
         items.append(
             FavoriteJobItem(
-                feedback_id=fb.id,
-                job_id=job.id,
-                title=job.title,
-                company_name=job.company_name,
-                city=job.city,
-                salary_raw=job.salary_raw,
-                saved_version_id=fb.saved_version_id,
-                latest_version_id=latest_vid,
-                version_changed=version_changed,
-                saved_at=fb.created_at,
+                feedback_id=row.feedback_id,
+                job_id=row.job_id,
+                title=row.title,
+                company_name=row.company_name,
+                city=row.city,
+                salary_raw=row.salary_raw,
+                saved_version_id=row.saved_version_id,
+                latest_version_id=row.latest_version_id,
+                version_changed=(
+                    row.saved_version_id is not None
+                    and row.latest_version_id is not None
+                    and row.saved_version_id != row.latest_version_id
+                ),
+                saved_at=row.created_at,
             )
         )
 

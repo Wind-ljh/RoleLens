@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
+from functools import partial
 from pathlib import Path
 from typing import Any
 
+from anyio import CapacityLimiter, to_process
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,15 +36,18 @@ from backend.app.services.pii_sanitizer import (
     sanitize_resume_chunks,
 )
 from backend.app.services.resume_parser import (
+    DEFAULT_MAX_FILE_SIZE_BYTES,
     ResumeValidationError,
     atomic_delete_resume,
     parse_resume_bytes,
     parse_resume_plain_text,
     resegment_resume_chunks,
 )
-from backend.app.services.retriever import EmbeddingProvider
+from backend.app.services.retriever import EmbeddingProvider, embed_single_text
 
 router = APIRouter(prefix="/api/resumes", tags=["resumes"])
+# PyMuPDF is not thread-safe; bound the number of parser processes on small hosts.
+_parse_limiter = CapacityLimiter(1)
 
 
 def get_resume_embedding_provider(
@@ -64,7 +70,8 @@ def get_resume_embedding_provider(
         spec,
         api_key=settings.embedding_api_key,
         base_url=settings.embedding_base_url,
-        timeout_seconds=30.0,
+        timeout_seconds=12.0,
+        max_retries=1,
     )
 
 
@@ -183,10 +190,13 @@ async def upload_resume(
 ) -> ResumeDetailResponse:
     t0 = time.perf_counter()
     file_name = file.filename or "resume.pdf"
-    file_bytes = await file.read()
+    file_bytes = await file.read(DEFAULT_MAX_FILE_SIZE_BYTES + 1)
 
     try:
-        parsed = parse_resume_bytes(file_name=file_name, file_bytes=file_bytes)
+        parsed = await to_process.run_sync(
+            partial(parse_resume_bytes, file_name=file_name, file_bytes=file_bytes),
+            limiter=_parse_limiter,
+        )
     except ResumeValidationError as exc:
         await record_ai_usage_safe(
             db,
@@ -224,10 +234,7 @@ async def upload_resume(
     if embedding_provider is not None:
         outbound_text = build_outbound_resume_text(sanitized_chunks)
         if outbound_text:
-            if hasattr(embedding_provider, "embed_query"):
-                vec = embedding_provider.embed_query(outbound_text)
-            else:
-                vec = embedding_provider.embed_texts([outbound_text])[0]
+            vec = await embed_single_text(embedding_provider, outbound_text, as_query=True)
             db.add(
                 ResumeEmbedding(
                     resume_id=resume.id,
@@ -266,7 +273,7 @@ async def upload_resume_text(
     """Create and activate a sanitized resume version from pasted plain text (mobile-friendly)."""
     t0 = time.perf_counter()
     try:
-        parsed = parse_resume_plain_text(req.text)
+        parsed = await asyncio.to_thread(parse_resume_plain_text, req.text)
     except ResumeValidationError as exc:
         await record_ai_usage_safe(
             db,
@@ -305,10 +312,7 @@ async def upload_resume_text(
     if embedding_provider is not None:
         outbound_text = build_outbound_resume_text(sanitized_chunks)
         if outbound_text:
-            if hasattr(embedding_provider, "embed_query"):
-                vec = embedding_provider.embed_query(outbound_text)
-            else:
-                vec = embedding_provider.embed_texts([outbound_text])[0]
+            vec = await embed_single_text(embedding_provider, outbound_text, as_query=True)
             db.add(
                 ResumeEmbedding(
                     resume_id=resume.id,
@@ -441,7 +445,7 @@ async def patch_resume(
                         else f"技能：{skill_line}"
                     )
             if outbound_text:
-                vec = embedding_provider.embed_texts([outbound_text])[0]
+                vec = await embed_single_text(embedding_provider, outbound_text)
                 db.add(
                     ResumeEmbedding(
                         resume_id=resume.id,
@@ -483,7 +487,9 @@ async def reparse_resume(
     if resume is None:
         raise HTTPException(status_code=404, detail=f"Resume {resume_id} not found")
 
-    resegmented_chunks, _ = resegment_resume_chunks(resume.resume_chunks or [])
+    resegmented_chunks, _ = await asyncio.to_thread(
+        resegment_resume_chunks, resume.resume_chunks or []
+    )
     sanitized = sanitize_resume_chunks([c.to_dict() for c in resegmented_chunks])
     resume.resume_chunks = sanitized
     resume.parsed_profile = _build_parsed_profile(sanitized)
@@ -495,7 +501,7 @@ async def reparse_resume(
     if embedding_provider is not None:
         outbound_text = build_outbound_resume_text(sanitized)
         if outbound_text:
-            vec = embedding_provider.embed_texts([outbound_text])[0]
+            vec = await embed_single_text(embedding_provider, outbound_text)
             db.add(
                 ResumeEmbedding(
                     resume_id=resume.id,

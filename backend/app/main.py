@@ -27,6 +27,7 @@ from backend.app.api.support_feedback import router as support_feedback_router
 from backend.app.core.auth import sync_admin_roles_on_startup
 from backend.app.core.config import get_settings
 from backend.app.core.database import AsyncSessionLocal, get_db_session
+from backend.app.core.http_client import close_http_client
 from backend.app.models.job import Job
 from backend.app.schemas.job import HealthResponse
 from backend.app.services.retriever import DEFAULT_BM25_CACHE_DIR, get_bm25_manager
@@ -79,6 +80,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        await close_http_client()
         if not warmup_task.done():
             warmup_task.cancel()
             try:

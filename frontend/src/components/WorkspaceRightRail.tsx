@@ -159,7 +159,7 @@ export function WorkspaceRightRail({
   return (
     <aside className="hidden xl:flex w-[276px] 2xl:w-[296px] shrink-0 h-full min-h-0 overflow-y-auto overscroll-contain border-l border-[#E2ECE8] bg-white/80">
       <div className="w-full p-4 flex flex-col gap-3.5">
-        <section className="rounded-2xl border border-[#E2ECE8] bg-white p-4 shadow-[0_8px_28px_rgba(4,108,78,0.05)]">
+        <section className="rounded-2xl border border-[#E2ECE8] bg-white p-4 shadow-card">
           <div className="flex items-start gap-3">
             <div className="h-10 w-10 shrink-0 rounded-2xl bg-gradient-to-br from-[#00E599] to-[#00C48C] text-[#041920] text-sm font-bold flex items-center justify-center shadow-[0_6px_16px_rgba(0,196,140,0.22)]">
               {displayName.slice(0, 1).toUpperCase()}
@@ -185,7 +185,7 @@ export function WorkspaceRightRail({
           </div>
         </section>
 
-        <section className="overflow-hidden rounded-2xl border border-[#E2ECE8] bg-white shadow-[0_8px_28px_rgba(4,108,78,0.05)]">
+        <section className="overflow-hidden rounded-2xl border border-[#E2ECE8] bg-white shadow-card">
           <button
             type="button"
             onClick={onOpenCreditsInfo}
@@ -232,7 +232,7 @@ export function WorkspaceRightRail({
           </button>
         </section>
 
-        <section className="rounded-2xl border border-[#E2ECE8] bg-white p-4 shadow-[0_8px_28px_rgba(4,108,78,0.05)]">
+        <section className="rounded-2xl border border-[#E2ECE8] bg-white p-4 shadow-card">
           <div className="flex items-center justify-between gap-2">
             <span className="flex items-center gap-2 text-xs font-semibold text-[#0F2F27]">
               <FileText className="h-4 w-4 text-emerald-600" />
@@ -305,7 +305,7 @@ export function WorkspaceRightRail({
               profileTags.map((tag) => (
                 <span
                   key={tag}
-                  className="inline-flex items-center gap-1 rounded-lg bg-[#F1F8F5] px-2 py-1 text-[10px] font-medium text-[#346455]"
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#F1F8F5] px-2 py-1 text-[11px] font-medium text-[#346455]"
                 >
                   {tag.includes("届") ? (
                     <GraduationCap className="h-3 w-3" />
@@ -318,19 +318,19 @@ export function WorkspaceRightRail({
                 </span>
               ))
             ) : (
-              <span className="text-[11px] text-slate-400">完善画像后获得更精准的岗位推荐</span>
+              <span className="text-[11px] text-slate-500">完善画像后获得更精准的岗位推荐</span>
             )}
           </div>
         </section>
 
-        <section className="relative overflow-hidden rounded-2xl border border-[#BFE8D9] bg-gradient-to-br from-[#F3FBF7] via-white to-[#ECF8F5] p-4 shadow-[0_10px_30px_rgba(4,108,78,0.07)]">
+        <section className="relative overflow-hidden rounded-2xl border border-[#BFE8D9] bg-gradient-to-br from-[#F3FBF7] via-white to-[#ECF8F5] p-4 shadow-card-hover">
           <div className="absolute -right-8 -top-10 h-28 w-28 rounded-full bg-[#D8FF72]/25 blur-2xl" />
           <div className="relative flex items-center justify-between gap-2">
             <span className="flex items-center gap-2 text-xs font-semibold text-[#0F2F27]">
               <Zap className="h-4 w-4 text-[#00A86B]" />
               AI 副驾驶
             </span>
-            <span className="inline-flex items-center gap-1 rounded-full bg-white/80 px-2 py-0.5 text-[10px] font-medium text-[#046C4E] ring-1 ring-[#BFE8D9]">
+            <span className="inline-flex items-center gap-1 rounded-full bg-white/80 px-2 py-0.5 text-[11px] font-medium text-[#046C4E] ring-1 ring-[#BFE8D9]">
               <span
                 className={cn(
                   "h-1.5 w-1.5 rounded-full",
@@ -347,7 +347,7 @@ export function WorkspaceRightRail({
               </div>
               <div className="mt-0.5 text-[11px] text-slate-500">当前在招岗位</div>
             </div>
-            <div className="text-right text-[10px] text-slate-500 flex flex-col gap-1">
+            <div className="text-right text-[11px] text-slate-500 flex flex-col gap-1">
               <span className="inline-flex items-center justify-end gap-1">
                 <Clock3 className="h-3 w-3" />
                 {formatRelativeSync(latestSource?.last_success_at ?? null)}
@@ -361,7 +361,7 @@ export function WorkspaceRightRail({
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="relative mt-2 inline-flex items-center gap-1 text-[10px] text-amber-700 hover:underline"
+              className="relative mt-2 inline-flex items-center gap-1 text-[11px] text-amber-700 hover:underline"
             >
               <RefreshCw className="h-3 w-3" />
               同步状态获取失败，点击刷新
@@ -377,7 +377,7 @@ export function WorkspaceRightRail({
           </button>
         </section>
 
-        <div className="px-1 pt-1 flex items-center gap-1.5 text-[10px] text-slate-400">
+        <div className="px-1 pt-1 flex items-center gap-1.5 text-[11px] text-slate-500">
           <UserRound className="h-3 w-3" />
           数据来自当前账号与岗位池接口
         </div>

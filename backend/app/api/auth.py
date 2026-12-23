@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -289,7 +290,7 @@ async def register(
         email=cleaned_email,
         canonical_email=canonical_email,
         email_verified=True,
-        password_hash=hash_password(req.password),
+        password_hash=await asyncio.to_thread(hash_password, req.password),
         nickname=nickname[:120],
         role="admin" if is_admin_email(cleaned_email, settings) else "user",
     )
@@ -361,7 +362,9 @@ async def login(
     if user is None and cleaned_email == DEMO_EMAIL:
         user, _ = await ensure_demo_account(db)
 
-    if user is None or not verify_password(req.password, user.password_hash):
+    if user is None or not await asyncio.to_thread(
+        verify_password, req.password, user.password_hash
+    ):
         raise HTTPException(status_code=401, detail="邮箱或密码不正确，请重试。")
 
     sync_user_admin_role(user, settings)
@@ -472,7 +475,7 @@ async def reset_password(
         settings=settings,
         now_utc=now_utc,
     )
-    user.password_hash = hash_password(req.new_password)
+    user.password_hash = await asyncio.to_thread(hash_password, req.new_password)
     user.email_verified = True
 
     # Revoke ALL active refresh tokens for this user across devices

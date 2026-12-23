@@ -1,9 +1,10 @@
-"""System metadata and source sync waterline endpoints (strict COUNT(DISTINCT jobs.id))."""
+"""System metadata and source sync waterline endpoints."""
 
 from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 
 from fastapi import APIRouter, Depends
@@ -13,7 +14,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.app.core.config import Settings, get_settings
 from backend.app.core.database import get_db_session
 from backend.app.models.job import Job, JobSource, JobSourceLink, SourceCheckpoint
-from backend.app.models.skill import JobSkill
 from backend.app.schemas.meta import (
     CategoryWaterlineItem,
     CreditsPolicyResponse,
@@ -29,34 +29,48 @@ SOURCE_WEIGHTS_PATH = REPO_ROOT / "config" / "source_weights.json"
 SKILL_TAXONOMY_PATH = REPO_ROOT / "config" / "skill_taxonomy.json"
 
 
+def _config_version(path: Path) -> tuple[int, int, int, int]:
+    # Detect in-place edits and atomic replacements without caching failed reads.
+    stat = path.stat()
+    return stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size
+
+
+@lru_cache(maxsize=1)
+def _source_labels(path: Path, _version: tuple[int, ...]) -> dict[str, str]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return {str(k): str(v) for k, v in (data.get("source_labels") or {}).items()}
+
+
 def _load_source_labels() -> dict[str, str]:
-    if not SOURCE_WEIGHTS_PATH.exists():
-        return {}
     try:
-        data = json.loads(SOURCE_WEIGHTS_PATH.read_text(encoding="utf-8"))
-        return {str(k): str(v) for k, v in (data.get("source_labels") or {}).items()}
-    except Exception:  # noqa: BLE001
+        return _source_labels(SOURCE_WEIGHTS_PATH, _config_version(SOURCE_WEIGHTS_PATH))
+    except (OSError, ValueError, TypeError, AttributeError):
         return {}
+
+
+@lru_cache(maxsize=1)
+def _taxonomy_categories(
+    path: Path, _version: tuple[int, ...],
+) -> tuple[list[tuple[str, str]], dict[str, str]]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    ordered: list[tuple[str, str]] = []
+    alias_to_code: dict[str, str] = {}
+    for cat in data.get("categories") or []:
+        code = str(cat.get("code") or "").strip()
+        label = str(cat.get("label") or code).strip()
+        if not code:
+            continue
+        ordered.append((code, label))
+        alias_to_code[code.lower()] = code
+        for alias in cat.get("aliases") or []:
+            alias_to_code[str(alias).strip().lower()] = code
+    return ordered, alias_to_code
 
 
 def _load_taxonomy_categories() -> tuple[list[tuple[str, str]], dict[str, str]]:
-    if not SKILL_TAXONOMY_PATH.exists():
-        return [], {}
     try:
-        data = json.loads(SKILL_TAXONOMY_PATH.read_text(encoding="utf-8"))
-        ordered: list[tuple[str, str]] = []
-        alias_to_code: dict[str, str] = {}
-        for cat in data.get("categories") or []:
-            code = str(cat.get("code") or "").strip()
-            label = str(cat.get("label") or code).strip()
-            if not code:
-                continue
-            ordered.append((code, label))
-            alias_to_code[code.lower()] = code
-            for alias in cat.get("aliases") or []:
-                alias_to_code[str(alias).strip().lower()] = code
-        return ordered, alias_to_code
-    except Exception:  # noqa: BLE001
+        return _taxonomy_categories(SKILL_TAXONOMY_PATH, _config_version(SKILL_TAXONOMY_PATH))
+    except (OSError, ValueError, TypeError, AttributeError):
         return [], {}
 
 
@@ -69,16 +83,6 @@ async def get_source_waterline(
     Anti-inflation rule: ALL job counts involving joins across `job_source_links` or
     `job_skills` MUST use `COUNT(DISTINCT jobs.id)`.
     """
-    total_active = (
-        await db.execute(
-            select(func.count(func.distinct(Job.id)))
-            .select_from(Job)
-            .outerjoin(JobSourceLink, JobSourceLink.job_id == Job.id)
-            .outerjoin(JobSkill, JobSkill.job_id == Job.id)
-            .where(Job.is_active.is_(True))
-        )
-    ).scalar_one()
-
     per_platform_rows = (
         await db.execute(
             select(
@@ -88,7 +92,6 @@ async def get_source_waterline(
             .select_from(Job)
             .join(JobSourceLink, JobSourceLink.job_id == Job.id)
             .join(JobSource, JobSource.id == JobSourceLink.source_id)
-            .outerjoin(JobSkill, JobSkill.job_id == Job.id)
             .where(Job.is_active.is_(True))
             .group_by(JobSource.source_platform)
         )
@@ -99,12 +102,17 @@ async def get_source_waterline(
 
     checkpoints = (
         await db.execute(
-            select(SourceCheckpoint).order_by(
-                SourceCheckpoint.source_name.asc(),
-                SourceCheckpoint.channel.asc(),
-            )
+            select(
+                SourceCheckpoint.source_name,
+                SourceCheckpoint.channel,
+                SourceCheckpoint.endpoint_url,
+                SourceCheckpoint.last_success_at,
+                SourceCheckpoint.last_run_at,
+                SourceCheckpoint.last_published_at,
+                SourceCheckpoint.last_status,
+            ).order_by(SourceCheckpoint.source_name.asc(), SourceCheckpoint.channel.asc())
         )
-    ).scalars().all()
+    ).all()
 
     labels = _load_source_labels()
     sources: list[SourceWaterlineItem] = []
@@ -143,7 +151,7 @@ async def get_source_waterline(
     cat_order, alias_to_code = _load_taxonomy_categories()
     cat_rows = (
         await db.execute(
-            select(Job.category, func.count(func.distinct(Job.id)))
+            select(Job.category, func.count())
             .where(Job.is_active.is_(True))
             .group_by(Job.category)
         )
@@ -178,7 +186,8 @@ async def get_source_waterline(
         )
 
     return SourceWaterlineResponse(
-        total_active_jobs=int(total_active),
+        # Every active job belongs to one group, including NULL and unlinked jobs.
+        total_active_jobs=sum(cat_counts.values()),
         sources=sources,
         categories=categories,
         generated_at=datetime.now(timezone.utc),

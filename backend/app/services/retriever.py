@@ -466,6 +466,14 @@ class EmbeddingProvider(Protocol):
     def embed_texts(self, texts: Sequence[str]) -> list[list[float]]: ...
 
 
+async def embed_single_text(
+    provider: EmbeddingProvider, text: str, *, as_query: bool = False
+) -> list[float]:
+    if as_query and hasattr(provider, "embed_query"):
+        return await asyncio.to_thread(provider.embed_query, text)
+    return (await asyncio.to_thread(provider.embed_texts, [text]))[0]
+
+
 class DenseRetriever(Protocol):
     """Dense 1024-d cosine similarity retriever interface."""
 
@@ -613,7 +621,7 @@ class HybridRetriever:
         candidate_k: int = 30,
     ) -> list[HybridSearchHit]:
         bm25_hits = self.bm25_index.search(query, top_k=candidate_k)
-        query_vec = self.embedding_provider.embed_texts([query])[0]
+        query_vec = await embed_single_text(self.embedding_provider, query)
         dense_hits = await self.dense_retriever.search(query_vec, top_k=candidate_k)
         return reciprocal_rank_fusion(
             bm25_hits,

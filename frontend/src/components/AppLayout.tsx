@@ -176,7 +176,7 @@ export function AppLayout({
 
   const renderGroup = (title: string, items: NavItemDef[]) => (
     <div className="flex flex-col gap-1">
-      <span className="px-2.5 pb-1 text-[11px] font-medium text-slate-400">
+      <span className="px-2.5 pb-1 text-[11px] font-medium text-slate-500">
         {title}
       </span>
       {items.map((item) => {
@@ -365,7 +365,7 @@ export function AppLayout({
               <span className="text-[11px] font-semibold text-slate-800 truncate">
                 {authUser.nickname}
               </span>
-              <span className="text-[10px] text-slate-400 truncate">
+              <span className="text-[11px] text-slate-500 truncate">
                 {authUser.email}
               </span>
             </div>
@@ -479,7 +479,7 @@ export function AppLayout({
                 <span className="max-w-[150px] truncate text-[11px] font-semibold text-[#0F2F27]">
                   {accountName}
                 </span>
-                <span className="max-w-[180px] truncate text-[10px] text-slate-400">
+                <span className="max-w-[180px] truncate text-[11px] text-slate-500">
                   {authUser?.email || profile?.email || "邮箱未填写"}
                 </span>
               </div>
@@ -500,7 +500,7 @@ export function AppLayout({
                 title="退出登录"
                 aria-label="退出登录"
                 onClick={onLogout}
-                className="h-8 w-8 rounded-lg text-slate-400 hover:bg-slate-50 hover:text-rose-600 flex items-center justify-center transition-colors"
+                className="h-9 w-9 rounded-lg text-slate-500 hover:bg-rose-50 hover:text-rose-600 flex items-center justify-center transition-colors"
               >
                 <LogOut className="h-3.5 w-3.5" />
               </button>

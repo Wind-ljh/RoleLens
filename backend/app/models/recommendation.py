@@ -78,6 +78,7 @@ class UserFeedback(Base):
         Index("ix_user_feedback_user_id", "user_id"),
         Index("ix_user_feedback_job_id", "job_id"),
         Index("ix_user_feedback_action", "action"),
+        Index("ix_feedback_user_action_created", "user_id", "action", "created_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(

@@ -32,6 +32,7 @@ class CompanyInterviewQuestion(Base):
         Index("ix_company_interview_questions_user_id", "user_id"),
         Index("ix_company_interview_questions_norm_company", "normalized_company_name"),
         Index("ix_company_interview_questions_created_at", "created_at"),
+        Index("ix_questions_status_created", "status", "created_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(

@@ -149,6 +149,45 @@ def test_resolve_model_chain_static_routing_matrix() -> None:
 
 
 @pytest.mark.asyncio
+async def test_shared_client_request_timeouts_and_transport_isolation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    timeouts = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        timeouts.append(request.extensions["timeout"])
+        if len(timeouts) == 1:
+            return httpx.Response(429)
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"},
+            text='data: {"choices":[{"delta":{"content":"{}"}}]}\n\ndata: [DONE]\n\n',
+        )
+
+    cfg = _make_settings(COPILOT_LLM_TIMEOUT_SECONDS=7, COPILOT_LLM_CONNECT_TIMEOUT_SECONDS=2)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle), timeout=99) as shared:
+        monkeypatch.setattr("backend.app.services.copilot.llm_provider.get_http_client", lambda: shared)
+        provider = OpenAICompatibleCopilotLLM(cfg)
+        result = await provider.generate_json(system_prompt="s", user_prompt="u", model_chain=["a", "b"])
+        assert result == {}
+        stream = provider.stream_text(system_prompt="s", user_prompt="u", timeout_seconds=3)
+        assert [part async for part in stream] == ["{}"]
+        assert not shared.is_closed and shared.timeout.read == 99
+        assert timeouts == [
+            {"connect": 2, "read": read, "write": 30, "pool": 10} for read in (7, 7, 3)
+        ]
+
+        def isolated(request: httpx.Request) -> httpx.Response:
+            assert request.extensions["timeout"]["read"] == 4
+            return httpx.Response(200, json={"choices": [{"message": {"content": "{\"ok\":true}"}}]})
+
+        custom = OpenAICompatibleCopilotLLM(
+            _make_settings(COPILOT_LLM_READ_TIMEOUT_SECONDS=4), transport=httpx.MockTransport(isolated)
+        )
+        assert await custom.generate_json(system_prompt="s", user_prompt="u") == {"ok": True}
+        assert len(timeouts) == 3
+
+
+@pytest.mark.asyncio
 async def test_stream_pre_first_token_fallback_on_quota_429_and_timeout(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

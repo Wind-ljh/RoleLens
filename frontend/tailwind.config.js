@@ -60,6 +60,10 @@ export default {
         md: "calc(var(--radius) - 2px)",
         sm: "calc(var(--radius) - 4px)",
       },
+      boxShadow: {
+        card: "0 8px 28px rgba(4,108,78,0.05)",
+        "card-hover": "0 10px 30px rgba(4,108,78,0.08)",
+      },
       keyframes: {
         "collapsible-down": {
           from: { height: "0" },

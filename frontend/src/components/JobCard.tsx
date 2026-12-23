@@ -76,13 +76,13 @@ export function RecommendedJobCard({
 
   return (
     <motion.article
-      layout
+      layout="position"
       custom={index}
       variants={feedCardVariants}
       initial="hidden"
       animate="visible"
       exit="exit"
-      className="group bg-white rounded-2xl border border-[#E2ECE8] p-4 sm:p-5 flex flex-col md:flex-row items-stretch justify-between gap-4 sm:gap-5 transition-all duration-200 hover:-translate-y-0.5 hover:border-[#00D68F]/50 hover:shadow-[0_10px_30px_rgba(4,108,78,0.08)] overflow-hidden"
+      className="group bg-white rounded-2xl border border-[#E2ECE8] p-4 sm:p-5 flex flex-col md:flex-row items-stretch justify-between gap-4 sm:gap-5 transition-all duration-200 hover:-translate-y-0.5 hover:border-[#00D68F]/50 hover:shadow-card-hover overflow-hidden"
     >
       {/* Left main job details */}
       <div className="flex-1 flex flex-col justify-between gap-3.5 min-w-0">
@@ -293,14 +293,14 @@ export function PublicJobCard({
 }: PublicJobCardProps) {
   return (
     <motion.article
-      layout
+      layout="position"
       custom={index}
       variants={feedCardVariants}
       initial="hidden"
       animate="visible"
       exit="exit"
       onClick={() => onOpenDetail(item.id, false)}
-      className="group bg-white rounded-2xl border border-[#E2ECE8] p-4 sm:p-5 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3.5 sm:gap-4 cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:border-[#00D68F]/50 hover:shadow-[0_10px_30px_rgba(4,108,78,0.07)] overflow-hidden"
+      className="group bg-white rounded-2xl border border-[#E2ECE8] p-4 sm:p-5 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3.5 sm:gap-4 cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:border-[#00D68F]/50 hover:shadow-card-hover overflow-hidden"
     >
       <div className="flex items-start gap-4 min-w-0 flex-1">
         <CompanyAvatar name={item.company_name ?? item.title} size="md" />

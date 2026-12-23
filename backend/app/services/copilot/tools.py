@@ -11,9 +11,9 @@ from typing import Any
 DeltaCallback = Callable[[str], Awaitable[None]]
 
 from fastapi import HTTPException
-from sqlalchemy import desc, func, or_, select, update
+from sqlalchemy import and_, desc, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import SessionTransactionOrigin, load_only, selectinload
 
 from backend.app.core.config import Settings, get_settings
 from backend.app.models.community import CompanyInterviewQuestion
@@ -62,7 +62,6 @@ from backend.app.services.copilot.llm_provider import (
 from backend.app.services.freshness import (
     compute_staleness_fields,
     effective_published_at_expr,
-    resolve_effective_published_at,
     utc_cutoff_for_days,
 )
 from backend.app.services.pii_sanitizer import (
@@ -72,7 +71,7 @@ from backend.app.services.pii_sanitizer import (
     sanitize_resume_chunks,
 )
 from backend.app.services.recommender import RecommendationService, _extract_user_skill_set
-from backend.app.services.retriever import BM25IndexManager
+from backend.app.services.retriever import get_bm25_manager
 from worker.pipelines.dedup import normalize_city, normalize_company_name
 
 MAX_MOCK_ROUNDS = 3
@@ -272,6 +271,26 @@ async def load_or_create_session(
     return session
 
 
+async def _release_tool_reads(db: AsyncSession) -> None:
+    """End only the implicit read phase before a model call, never commit it."""
+    sync = getattr(db, "sync_session", None)
+    if sync is None or not sync.is_active or sync.in_nested_transaction():
+        return
+    txn = sync.get_transaction()
+    if txn is None or txn.origin is not SessionTransactionOrigin.AUTOBEGIN:
+        return
+    if sync.new or sync.dirty or sync.deleted:
+        return
+    # A clean ORM can still have flushed changes or direct SQL writes. Only
+    # release when PostgreSQL confirms this transaction has no assigned XID.
+    if db.get_bind().dialect.name != "postgresql":
+        return
+    if not await db.scalar(select(func.pg_current_xact_id_if_assigned().is_(None))):
+        return
+    # Detach loaded data before rollback so rendering cards never triggers lazy IO.
+    await db.reset()
+
+
 async def save_session_optimistic(
     db: AsyncSession,
     session: SearchSession,
@@ -281,6 +300,10 @@ async def save_session_optimistic(
     history_append: dict[str, Any] | None = None,
 ) -> SearchSession:
     """Persist session updates with optimistic version checking."""
+    # A mock-interview turn may resume with a detached read snapshot. Reattach
+    # the unchanged instance for refresh; the versioned UPDATE remains the writer.
+    db.add(session)
+    session_id = session.id
     expected_version = int(session.version or 1)
     values: dict[str, Any] = {"version": expected_version + 1}
     if search_context is not None:
@@ -307,7 +330,7 @@ async def save_session_optimistic(
 
     # Reload latest and retry once on benign concurrent update
     await db.rollback()
-    fresh = await db.get(SearchSession, session.id)
+    fresh = await db.get(SearchSession, session_id)
     if fresh is None:
         raise HTTPException(status_code=404, detail="会话不存在，请重新发起对话。")
     retry_values = dict(values)
@@ -341,47 +364,31 @@ async def resolve_active_resume(
     resume_id: uuid.UUID | None,
     *,
     required: bool = True,
+    with_embeddings: bool = False,
 ) -> Resume | None:
+    stmt = select(Resume).where(Resume.user_id == user.id)
+    if with_embeddings:
+        stmt = stmt.options(selectinload(Resume.embeddings))
     if resume_id is not None:
-        resume = (
-            await db.execute(
-                select(Resume)
-                .options(selectinload(Resume.embeddings))
-                .where(Resume.id == resume_id, Resume.user_id == user.id)
-            )
-        ).scalar_one_or_none()
-        if resume is None and required:
+        stmt = stmt.where(Resume.id == resume_id)
+    else:
+        stmt = stmt.order_by(desc(Resume.is_active), desc(Resume.created_at)).limit(1)
+    resume = (await db.execute(stmt)).scalar_one_or_none()
+    if resume is None and required:
+        if resume_id is not None:
             raise HTTPException(status_code=404, detail="未找到指定简历，请先上传或切换简历。")
-        return resume
-
-    active = (
-        await db.execute(
-            select(Resume)
-            .options(selectinload(Resume.embeddings))
-            .where(Resume.user_id == user.id)
-            .order_by(desc(Resume.is_active), desc(Resume.created_at))
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-    if active is None and required:
         raise HTTPException(status_code=404, detail="请先上传一份简历后再使用该功能。")
-    return active
+    return resume
 
 
-async def _load_job_full(db: AsyncSession, job_id: uuid.UUID | None) -> Job:
+async def _load_job(db: AsyncSession, job_id: uuid.UUID | None, *options: Any) -> Job:
     if job_id is None:
         raise HTTPException(status_code=422, detail="请先选择要分析的目标岗位。")
-    job = (
-        await db.execute(
-            select(Job)
-            .options(
-                selectinload(Job.job_skills),
-                selectinload(Job.embeddings),
-                selectinload(Job.source_links).selectinload(JobSourceLink.source),
-            )
-            .where(Job.id == job_id)
-        )
-    ).scalar_one_or_none()
+    if not options:
+        # Prompt-only actions need no relationships or JSON evidence payloads.
+        options = (load_only(Job.title, Job.company_name, Job.description_clean),)
+    stmt = select(Job).options(*options).where(Job.id == job_id)
+    job = (await db.execute(stmt)).scalar_one_or_none()
     if job is None:
         raise HTTPException(status_code=404, detail="未找到对应岗位。")
     return job
@@ -443,49 +450,38 @@ def _build_search_conditions(ctx: SearchContext) -> list[Any]:
     return conds
 
 
-async def _count_jobs_distinct(db: AsyncSession, ctx: SearchContext) -> int:
-    conds = _build_search_conditions(ctx)
-    stmt = select(func.count(func.distinct(Job.id))).where(*conds)
-    result = await db.execute(stmt)
-    return int(result.scalar() or 0)
+def _within_month_limit(payload: dict[str, Any] | None, max_months: int) -> bool:
+    """Only a verified, parseable minimum can exclude a job."""
+    hr = (payload or {}).get("hard_requirements") or {}
+    req = hr.get("min_internship_months")
+    if isinstance(req, dict) and (req.get("evidence") or {}).get("status") == "verified":
+        try:
+            return int(req.get("raw_value")) <= max_months
+        except (TypeError, ValueError):
+            pass
+    return True
 
 
-async def _filter_by_max_internship_months(
-    db: AsyncSession,
-    jobs: list[Job],
-    max_months: int | None,
-) -> list[Job]:
-    """Optional post-filter for verified minimum internship month ceiling."""
-    if max_months is None:
-        return jobs
-    kept: list[Job] = []
-    for job in jobs:
-        hr = (job.extracted_payload or {}).get("hard_requirements") or {}
-        req = hr.get("min_internship_months")
-        if isinstance(req, dict):
-            ev = req.get("evidence") or {}
-            raw = req.get("raw_value")
-            if ev.get("status") == "verified" and raw is not None:
-                try:
-                    if int(raw) > max_months:
-                        continue
-                except (TypeError, ValueError):
-                    pass
-        kept.append(job)
-    return kept
+async def _count_search_probes(db: AsyncSession, contexts: list[SearchContext]) -> list[int]:
+    """Batch all relaxations and skill substitutions in one pass over jobs."""
+    if not contexts:
+        return []
+    # Source filters use correlated EXISTS, so every job occurs exactly once.
+    matches = [and_(*_build_search_conditions(ctx)) for ctx in contexts]
+    if all(ctx.max_internship_months is None for ctx in contexts):
+        stmt = select(*(func.count().filter(match) for match in matches)).select_from(Job)
+        return list((await db.execute(stmt.where(Job.is_active.is_(True)))).one())
 
-
-async def _count_jobs_with_context(db: AsyncSession, ctx: SearchContext) -> int:
-    if ctx.max_internship_months is None:
-        return await _count_jobs_distinct(db, ctx)
-    conds = _build_search_conditions(ctx)
-    rows = (
-        await db.execute(select(Job).where(*conds).distinct())
-    ).scalars().all()
-    filtered = await _filter_by_max_internship_months(
-        db, list(rows), ctx.max_internship_months
-    )
-    return len(filtered)
+    # Keep Python int() semantics for untrusted evidence on both SQLite and PG.
+    # Project only the payload and flags, never whole jobs or source collections.
+    stmt = select(Job.extracted_payload, *matches).where(or_(*matches))
+    counts = [0] * len(contexts)
+    for payload, *flags in await db.execute(stmt):
+        for i, matched in enumerate(flags):
+            limit = contexts[i].max_internship_months
+            if matched and (limit is None or _within_month_limit(payload, limit)):
+                counts[i] += 1
+    return counts
 
 
 async def run_search_tool(
@@ -502,49 +498,30 @@ async def run_search_tool(
     merged_ctx = apply_search_context_patch(prev_ctx, effective_patch)
 
     conds = _build_search_conditions(merged_ctx)
-    if merged_ctx.max_internship_months is None:
-        total = await _count_jobs_distinct(db, merged_ctx)
-        matched_rows = list(
-            (
-                await db.execute(
-                    select(Job)
-                    .options(
-                        selectinload(Job.source_links).selectinload(
-                            JobSourceLink.source
-                        )
-                    )
-                    .where(*conds)
-                    .order_by(desc(Job.published_at), desc(Job.created_at))
-                    .limit(10)
-                )
-            )
-            .scalars()
-            .unique()
-            .all()
-        )
+    order = (desc(Job.published_at), desc(Job.created_at))
+    summary = select(
+        Job.id, Job.title, Job.company_name, Job.city, Job.category, Job.salary_raw,
+        effective_published_at_expr().label("effective_published_at"),
+    )
+    max_months = merged_ctx.max_internship_months
+    if max_months is None:
+        stmt = summary.add_columns(func.count().over().label("total"))
+        matched_rows = (await db.execute(stmt.where(*conds).order_by(*order).limit(10))).all()
+        total = matched_rows[0].total if matched_rows else 0
     else:
-        all_rows = list(
-            (
-                await db.execute(
-                    select(Job)
-                    .options(
-                        selectinload(Job.source_links).selectinload(
-                            JobSourceLink.source
-                        )
-                    )
-                    .where(*conds)
-                    .order_by(desc(Job.published_at), desc(Job.created_at))
-                )
-            )
-            .scalars()
-            .unique()
-            .all()
-        )
-        filtered_rows = await _filter_by_max_internship_months(
-            db, all_rows, merged_ctx.max_internship_months
-        )
-        total = len(filtered_rows)
-        matched_rows = filtered_rows[:10]
+        stmt = select(Job.id, Job.extracted_payload).where(*conds).order_by(*order)
+        total = 0
+        top_ids = []
+        for job_id, payload in await db.execute(stmt):
+            if _within_month_limit(payload, max_months):
+                total += 1
+                if total <= 10:
+                    top_ids.append(job_id)
+        matched_rows = []
+        if top_ids:
+            rows = await db.execute(summary.where(Job.id.in_(top_ids)))
+            by_id = {row.id: row for row in rows}
+            matched_rows = [by_id[jid] for jid in top_ids if jid in by_id]
 
     # Persist the exact merged context WITHOUT silently dropping any user condition.
     merged_dict = merged_ctx.model_dump()
@@ -561,29 +538,26 @@ async def run_search_tool(
 
     if total == 0:
         relax_options: list[ZeroResultRelaxOption] = []
-        active_fields = [
-            f
-            for f in (
-                "city",
-                "category",
-                "job_type",
-                "published_within_days",
-                "max_internship_months",
-                "source_platform",
-                "keyword",
-            )
-            if merged_dict.get(f) is not None
-        ]
-        for field_name in active_fields:
-            relaxed_dict = dict(merged_dict)
-            relaxed_dict[field_name] = None
-            relaxed_ctx = SearchContext.model_validate(relaxed_dict)
-            cnt = await _count_jobs_with_context(db, relaxed_ctx)
-            label = _FIELD_LABELS.get(field_name, field_name)
+        active_fields = [f for f in _FIELD_LABELS if merged_dict.get(f) is not None]
+        probes = [merged_ctx.model_copy(update={f: None}) for f in active_fields]
+        kw_val = (merged_dict.get("keyword") or "").strip()
+        skills: list[str] = []
+        if kw_val:
+            resume = await resolve_active_resume(db, user, req.resume_id, required=False)
+            if resume is not None:
+                raw_skills = (resume.parsed_profile or {}).get("extracted_skills") or []
+                for raw in list(raw_skills)[:8]:
+                    sk = str(raw).strip()
+                    if sk and sk.lower() != kw_val.lower():
+                        skills.append(sk)
+                        probes.append(merged_ctx.model_copy(update={"keyword": sk}))
+
+        counts = await _count_search_probes(db, probes)
+        for field_name, cnt in zip(active_fields, counts):
             relax_options.append(
                 ZeroResultRelaxOption(
                     field=field_name,
-                    label=f"放宽「{label}」条件",
+                    label=f"放宽「{_FIELD_LABELS[field_name]}」条件",
                     current_value=merged_dict[field_name],
                     resulting_count=cnt,
                     apply_patch={field_name: None},
@@ -591,37 +565,20 @@ async def run_search_tool(
             )
         relax_options.sort(key=lambda x: (-x.resulting_count, x.field))
 
-        # Suggest similar tech-stack searches based on active resume skills when keyword missed
-        kw_val = (merged_dict.get("keyword") or "").strip()
-        if kw_val:
-            resume = await resolve_active_resume(db, user, req.resume_id, required=False)
-            if resume is not None:
-                user_skills = list(
-                    (resume.parsed_profile or {}).get("extracted_skills") or []
-                )[:8]
-                added_sk = 0
-                for raw_sk in user_skills:
-                    sk = str(raw_sk).strip()
-                    if not sk or sk.lower() == kw_val.lower():
-                        continue
-                    sk_dict = dict(merged_dict)
-                    sk_dict["keyword"] = sk
-                    sk_cnt = await _count_jobs_with_context(
-                        db, SearchContext.model_validate(sk_dict)
+        # Keep the first two positive skills in resume order, after the sorted chips.
+        for sk, sk_cnt in zip(skills, counts[len(active_fields):]):
+            if sk_cnt > 0:
+                relax_options.append(
+                    ZeroResultRelaxOption(
+                        field="keyword",
+                        label=f"改按相似技术栈「{sk}」搜岗",
+                        current_value=kw_val,
+                        resulting_count=sk_cnt,
+                        apply_patch={"keyword": sk},
                     )
-                    if sk_cnt > 0:
-                        relax_options.append(
-                            ZeroResultRelaxOption(
-                                field="keyword",
-                                label=f"改按相似技术栈「{sk}」搜岗",
-                                current_value=kw_val,
-                                resulting_count=sk_cnt,
-                                apply_patch={"keyword": sk},
-                            )
-                        )
-                        added_sk += 1
-                        if added_sk >= 2:
-                            break
+                )
+                if len(relax_options) == len(active_fields) + 2:
+                    break
 
         zero_msg = (
             f"当前岗位库暂未收录「{kw_val}」相关在招岗位。我不会擅自删减你的条件，你可以点击下方任意建议放宽筛选或按相似技术栈查看在招岗位："
@@ -643,8 +600,7 @@ async def run_search_tool(
 
     items: list[SearchResultSummaryItem] = []
     for job in matched_rows:
-        eff_pub = resolve_effective_published_at(job)
-        _, days_since, _ = compute_staleness_fields(eff_pub)
+        _, days_since, _ = compute_staleness_fields(job.effective_published_at)
         items.append(
             SearchResultSummaryItem(
                 job_id=str(job.id),
@@ -689,13 +645,18 @@ async def run_job_diagnose_tool(
     on_delta: DeltaCallback | None = None,
 ) -> ToolOutcome:
     """Tool 2: Single-job dual-sided evidence deep diagnosis (true streaming, no fabricated probabilities)."""
-    job = await _load_job_full(db, req.job_id)
-    resume = await resolve_active_resume(db, user, req.resume_id, required=True)
+    job = await _load_job(
+        db, req.job_id,
+        selectinload(Job.job_skills),
+        selectinload(Job.embeddings),
+        selectinload(Job.source_links).selectinload(JobSourceLink.source).load_only(JobSource.url),
+    )
+    resume = await resolve_active_resume(db, user, req.resume_id, with_embeddings=True)
     assert resume is not None
 
     ev = RecommendationService(
         db_session=db,
-        bm25_manager=BM25IndexManager(),
+        bm25_manager=get_bm25_manager(),
     ).build_match_evidence(
         job=job, resume=resume, user=user
     )
@@ -733,6 +694,7 @@ async def run_job_diagnose_tool(
         f"用户追问：{safe_user_msg or '解读匹配亮点、短板和待确认项。'}"
     )
 
+    await _release_tool_reads(db)
     cfg = settings or get_settings()
     chain = resolve_model_chain("job_diagnose", cfg)
     chunks: list[str] = []
@@ -781,7 +743,7 @@ async def run_tailor_resume_tool(
     settings: Settings | None = None,
 ) -> ToolOutcome:
     """Tool 3: Anti-fabrication targeted resume rewrite Diff card."""
-    job = await _load_job_full(db, req.job_id)
+    job = await _load_job(db, req.job_id, selectinload(Job.job_skills))
     resume = await resolve_active_resume(db, user, req.resume_id, required=True)
     assert resume is not None
 
@@ -810,6 +772,7 @@ async def run_tailor_resume_tool(
         f"用户要求：{safe_user_msg or '围绕目标岗位精炼表述，禁止编造。'}"
     )
 
+    await _release_tool_reads(db)
     cfg = settings or get_settings()
     result = await invoke_json_routed(
         llm,
@@ -882,6 +845,10 @@ async def evaluate_silence_gate(
 ) -> SkillGapResponse:
     """Deterministic cross-job common skill gap check (silent unless K>=3 and N>=3)."""
     resume = await resolve_active_resume(db, user, resume_id, required=False)
+    return await _evaluate_resume_gaps(db, resume)
+
+
+async def _evaluate_resume_gaps(db: AsyncSession, resume: Resume | None) -> SkillGapResponse:
     user_skills_lower = _extract_user_skill_set(resume) if resume is not None else set()
     alias_map, _ = load_skill_alias_map()
 
@@ -889,7 +856,13 @@ async def evaluate_silence_gate(
         (
             await db.execute(
                 select(Job)
-                .options(selectinload(Job.job_skills))
+                .options(
+                    load_only(Job.id),
+                    selectinload(Job.job_skills).load_only(
+                        JobSkill.raw_skill_name, JobSkill.requirement_type,
+                        JobSkill.is_required, JobSkill.verification_status,
+                    ),
+                )
                 .where(Job.is_active.is_(True))
                 .order_by(desc(Job.published_at), desc(Job.created_at))
                 .limit(100)
@@ -982,7 +955,8 @@ async def run_skill_gap_tool(
     on_delta: DeltaCallback | None = None,
 ) -> ToolOutcome:
     """Tool 4: Common skill gap insight (free alert, optional streaming advice or 7-day study plan)."""
-    gap = await evaluate_silence_gate(db, user, req.resume_id)
+    resume = await resolve_active_resume(db, user, req.resume_id, required=False)
+    gap = await _evaluate_resume_gaps(db, resume)
     study_plan: list[dict[str, Any]] = []
     should_charge = False
     streamed_chunks: list[str] = []
@@ -995,6 +969,7 @@ async def run_skill_gap_tool(
             "返回 JSON 对象：{\"days\": [{\"day\": \"Day 1\", \"focus\": \"...\", \"tasks\": [\"...\"]}]}。"
         )
         user_prompt = f"重点补齐技能：{top_skills}\n用户补充目标：{sanitize_outbound_text(req.message, user)}"
+        await _release_tool_reads(db)
         cfg = settings or get_settings()
         res = await invoke_json_routed(
             llm,
@@ -1018,8 +993,7 @@ async def run_skill_gap_tool(
                     }
                 )
     elif (req.message or "").strip() and not req.include_study_plan:
-        # Free-form knowledge/skill-gap question -> stream personalized advice grounded in active resume
-        resume = await resolve_active_resume(db, user, req.resume_id, required=False)
+        # Free-form knowledge/skill-gap question -> stream advice using the same resume.
         outbound_resume = (
             build_outbound_resume_text(sanitize_resume_chunks(resume.resume_chunks or []))
             if resume is not None
@@ -1032,7 +1006,7 @@ async def run_skill_gap_tool(
         )
         job_hint = ""
         if req.job_id is not None:
-            job = await _load_job_full(db, req.job_id)
+            job = await _load_job(db, req.job_id)
             job_hint = (
                 f"目标岗位：{job.title}（{job.company_name or '公开招聘单位'}）\n"
                 f"岗位原文节选：{sanitize_outbound_text((job.description_clean or '')[:800], user)}\n"
@@ -1054,6 +1028,7 @@ async def run_skill_gap_tool(
             f"{job_hint}"
             f"脱敏简历要点：\n{outbound_resume[:1500]}"
         )
+        await _release_tool_reads(db)
         cfg = settings or get_settings()
         try:
             async for delta in invoke_stream_routed(
@@ -1115,7 +1090,7 @@ async def run_general_qa_tool(
     )
     job_ctx = ""
     if req.job_id is not None:
-        job = await _load_job_full(db, req.job_id)
+        job = await _load_job(db, req.job_id)
         job_ctx = (
             f"关联岗位：{job.title}（{job.company_name or '公开招聘单位'}）\n"
             f"岗位节选：{sanitize_outbound_text((job.description_clean or '')[:800], user)}\n"
@@ -1131,6 +1106,7 @@ async def run_general_qa_tool(
         f"{job_ctx}"
         f"脱敏简历要点：\n{outbound_resume[:1600]}"
     )
+    await _release_tool_reads(db)
     cfg = settings or get_settings()
     chunks: list[str] = []
     async for delta in invoke_stream_routed(
@@ -1172,7 +1148,7 @@ async def run_interview_sprint_tool(
         company = ""
     job: Job | None = None
     if req.job_id is not None:
-        job = await _load_job_full(db, req.job_id)
+        job = await _load_job(db, req.job_id)
         if not company:
             company = _infer_company_from_job(job)
     if not company:
@@ -1229,6 +1205,7 @@ async def run_interview_sprint_tool(
         + f"\n脱敏简历要点：\n{outbound_resume[:1500]}"
     )
 
+    await _release_tool_reads(db)
     cfg = settings or get_settings()
     res = await invoke_json_routed(
         llm,
@@ -1306,6 +1283,7 @@ async def run_question_star_tool(
     )
     user_prompt = f"面试题：{q_text}\n脱敏简历：\n{outbound_resume[:2500]}"
 
+    await _release_tool_reads(db)
     cfg = settings or get_settings()
     res = await invoke_json_routed(
         llm,
@@ -1402,6 +1380,7 @@ async def run_mock_interview_tool(
             f"历史轮次：{turns}\n"
             f"候选人本轮回答：{safe_answer}"
         )
+        await _release_tool_reads(db)
         cfg = settings or get_settings()
         res = await invoke_json_routed(
             llm,
@@ -1445,6 +1424,7 @@ async def run_mock_interview_tool(
         f"初始题目：{state.get('question_text')}\n"
         f"完整 3 轮对话：{turns}"
     )
+    await _release_tool_reads(db)
     cfg = settings or get_settings()
     res = await invoke_json_routed(
         llm,
@@ -1510,7 +1490,10 @@ async def run_cover_letter_tool(
     settings: Settings | None = None,
 ) -> ToolOutcome:
     """Tool 5D: Cover letter generation & secondary re-polish with strict placeholders."""
-    job = await _load_job_full(db, req.job_id)
+    job = await _load_job(
+        db, req.job_id,
+        selectinload(Job.source_links).selectinload(JobSourceLink.source).load_only(JobSource.url),
+    )
     resume = await resolve_active_resume(db, user, req.resume_id, required=True)
     assert resume is not None
 
@@ -1547,6 +1530,7 @@ async def run_cover_letter_tool(
             f"补充说明：{safe_msg or '突出最匹配的项目亮点，正文 250~380 字。'}"
         )
 
+    await _release_tool_reads(db)
     cfg = settings or get_settings()
     res = await invoke_json_routed(
         llm,

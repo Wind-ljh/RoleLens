@@ -370,6 +370,7 @@ export function JobFeedPage({
     toast,
   ]);
 
+  const [retryKey, setRetryKey] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
     void loadFeed(controller.signal);
@@ -379,7 +380,7 @@ export function JobFeedPage({
       loadMoreAbortRef.current = null;
       loadMoreInFlightRef.current = false;
     };
-  }, [loadFeed]);
+  }, [loadFeed, retryKey]);
 
   // Track md+ breakpoint so IntersectionObserver binds `<main>` on desktop and `window` on mobile
   useEffect(() => {
@@ -787,7 +788,8 @@ export function JobFeedPage({
               <button
                 type="button"
                 disabled={switchingResume}
-                className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-[#E2ECE8] bg-white hover:bg-[#F3F8F6] text-xs font-medium text-slate-800 transition-colors active:scale-[0.98] xl:hidden"
+                aria-label={`切换简历：${activeResume?.version_label || activeResume?.file_name || "尚未上传简历"}`}
+                className="inline-flex h-9 items-center gap-1.5 px-2.5 min-[480px]:px-3.5 py-1.5 rounded-full border border-[#E2ECE8] bg-white hover:bg-[#F3F8F6] text-xs font-medium text-slate-800 transition-colors active:scale-[0.98] xl:hidden"
               >
                 <span
                   className={cn(
@@ -796,7 +798,7 @@ export function JobFeedPage({
                   )}
                 />
                 <FileText className="h-3.5 w-3.5 text-slate-500" />
-                <span className="max-w-[96px] sm:max-w-[140px] truncate">
+                <span className="hidden min-[480px]:inline max-w-[96px] sm:max-w-[140px] truncate">
                   {activeResume
                     ? activeResume.version_label || activeResume.file_name
                     : "尚未上传简历"}
@@ -1042,7 +1044,7 @@ export function JobFeedPage({
                   type="button"
                   aria-label="关闭提醒"
                   onClick={() => setInsightDismissed(true)}
-                  className="w-6 h-6 rounded-md text-ink-800/70 hover:bg-white/70 flex items-center justify-center shrink-0"
+                  className="w-8 h-8 rounded-md text-ink-800/70 hover:bg-white/70 flex items-center justify-center shrink-0"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -1053,9 +1055,9 @@ export function JobFeedPage({
 
         {/* Error banner */}
         {errorMsg && (
-          <div className="p-4 rounded-xl border border-red-200 bg-red-50 text-xs text-red-700 flex items-center justify-between">
-            <span>加载出现异常：{errorMsg}</span>
-            <Button variant="outline" size="sm" onClick={() => void loadFeed()}>
+          <div role="alert" className="p-4 rounded-xl border border-amber-200 bg-amber-50 text-sm text-amber-900 flex gap-3 items-center justify-between">
+            <span>岗位加载失败。{errorMsg.startsWith("HTTP ") ? "请稍后重试。" : errorMsg}</span>
+            <Button variant="outline" className="shrink-0" onClick={() => setRetryKey((k) => k + 1)}>
               重试
             </Button>
           </div>
@@ -1063,19 +1065,19 @@ export function JobFeedPage({
 
         {/* No-resume empty state in recommended mode */}
         {mode === "recommended" && !loading && !activeResumeId && (
-          <div className="bg-white rounded-2xl border border-[#E5E7EB] p-12 flex flex-col items-center justify-center text-center gap-4">
+          <div className="bg-white rounded-2xl border border-hairline px-6 py-10 sm:p-12 flex flex-col items-center justify-center text-center gap-4 shadow-card">
             <div className="w-14 h-14 rounded-2xl bg-mint-50 border border-emerald-200 flex items-center justify-center">
               <Upload className="h-6 w-6 text-emerald-700" />
             </div>
             <div className="flex flex-col gap-1 max-w-md">
               <h2 className="text-base font-semibold text-slate-900">
-                上传简历，开启个性化双端匹配推荐
+                上传简历，看看哪些岗位适合你
               </h2>
               <p className="text-xs text-slate-500 leading-relaxed">
-                系统会在本地先自动隐藏你的姓名与联系方式，再基于技能与项目经历为你计算匹配度并定位原文依据。
+                根据你的技能和项目经历推荐岗位，并标出匹配依据。发送给 AI 前会隐藏姓名和联系方式。
               </p>
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex w-full flex-col justify-center gap-3 sm:flex-row">
               <Button size="pill" onClick={() => navigate("/onboarding")}>
                 上传简历开始匹配
               </Button>
@@ -1106,7 +1108,7 @@ export function JobFeedPage({
             <JobCardSkeleton />
             <JobCardSkeleton />
           </div>
-        ) : mode === "recommended" && activeResumeId ? (
+        ) : errorMsg ? null : mode === "recommended" && activeResumeId ? (
           <>
             {/* Result summary bar */}
             <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-slate-600">
@@ -1115,7 +1117,7 @@ export function JobFeedPage({
                   共匹配 <strong className="text-[#031A16] tabular-nums">{totalMatched}</strong> 个岗位
                 </span>
                 {gatedItems.length > 0 && (
-                  <span className="text-slate-400">
+                  <span className="text-slate-500">
                     （推荐 <strong className="text-slate-700 tabular-nums">{totalPrimary}</strong> 个 ·{" "}
                     <button
                       type="button"
@@ -1210,7 +1212,7 @@ export function JobFeedPage({
                 {/* Infinite-scroll sentinel & compact status bar */}
                 <div
                   ref={sentinelRef}
-                  className="py-3 flex items-center justify-center text-xs text-slate-400 min-h-[40px]"
+                  className="py-3 flex items-center justify-center text-xs text-slate-500 min-h-[40px]"
                 >
                   {loadingMore ? (
                     <span className="inline-flex items-center gap-2 text-slate-500">
@@ -1231,7 +1233,7 @@ export function JobFeedPage({
                     <button
                       type="button"
                       onClick={() => void handleLoadMoreRecommended(true)}
-                      className="text-slate-400 hover:text-slate-600 transition-colors tabular-nums"
+                      className="text-slate-500 hover:text-slate-700 transition-colors tabular-nums"
                     >
                       继续下滑自动加载（剩余 {Math.max(0, totalPrimary - recItems.length)} 个）
                     </button>

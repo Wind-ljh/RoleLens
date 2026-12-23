@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-import httpx
+from backend.app.core.http_client import get_http_client
 
 DEFAULT_RERANKER_MAX_CHARS = 480
 
@@ -155,19 +156,38 @@ class SiliconFlowRerankerProvider:
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
         }
-        async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
-            resp = await client.post(url, json=payload, headers=headers)
-            resp.raise_for_status()
-            data = resp.json()
+        resp = await get_http_client().post(
+            url, json=payload, headers=headers, timeout=self.timeout_seconds
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+            raise ValueError("Invalid reranker results")
 
-        results = data.get("results") or []
-        return [
-            RerankScore(
-                index=int(item["index"]),
-                relevance_score=float(item["relevance_score"]),
-            )
-            for item in results
-        ]
+        scores: list[RerankScore] = []
+        for item in data["results"]:
+            if not isinstance(item, dict):
+                raise ValueError("Invalid reranker result item")
+            index, score = item.get("index"), item.get("relevance_score")
+            if isinstance(index, str) and index.strip().isdecimal():
+                index = int(index)
+            if type(index) is not int or type(score) not in (int, float, str):
+                raise ValueError("Invalid reranker index or score")
+            scores.append(RerankScore(index=index, relevance_score=float(score)))
+        return scores
+
+
+@dataclass(frozen=True, slots=True, eq=False, repr=False)
+class _ProviderIdentity:
+    """Use instance identity even for unhashable or value-equal injected providers."""
+
+    provider: RerankerProvider
+
+    def __hash__(self) -> int:
+        return id(self.provider)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _ProviderIdentity) and self.provider is other.provider
 
 
 class SafeReranker:
@@ -175,6 +195,14 @@ class SafeReranker:
 
     def __init__(self, provider: RerankerProvider | None) -> None:
         self.provider = provider
+
+    @property
+    def cache_key(self) -> object:
+        """The API constructs a new SiliconFlow provider for every request."""
+        provider = self.provider
+        if type(provider) is SiliconFlowRerankerProvider:
+            return (provider.base_url, provider.model, provider.timeout_seconds, hash(provider.api_key))
+        return _ProviderIdentity(provider) if provider is not None else None
 
     async def rerank_or_fallback(
         self,
@@ -201,6 +229,8 @@ class SafeReranker:
 
         try:
             scores = await self.provider.rerank(query, documents, top_n=top_n)
+            if not isinstance(scores, list):
+                raise ValueError("Invalid reranker response")
             if not scores:
                 return SafeRerankOutcome(
                     scores=None,
@@ -208,22 +238,29 @@ class SafeReranker:
                     reranker_fallback=True,
                     fallback_notice="精排服务返回空结果，已自动降级为 RRF 混合检索排序。",
                 )
+            # Validate injected providers too. Never partially apply a corrupt ranking.
+            seen: set[int] = set()
+            for score in scores:
+                if (
+                    not isinstance(score, RerankScore)
+                    or type(score.index) is not int
+                    or not 0 <= score.index < len(documents)
+                    or score.index in seen
+                    or type(score.relevance_score) not in (int, float)
+                    or not math.isfinite(score.relevance_score)
+                ):
+                    raise ValueError("Invalid reranker score")
+                seen.add(score.index)
             return SafeRerankOutcome(
                 scores=scores,
                 reranker_used=True,
                 reranker_fallback=False,
                 fallback_notice=None,
             )
-        except (
-            httpx.TimeoutException,
-            httpx.TransportError,
-            httpx.HTTPStatusError,
-            ValueError,
-            RuntimeError,
-        ):
+        except Exception:  # External provider boundary; cancellation still propagates.
             return SafeRerankOutcome(
                 scores=None,
                 reranker_used=False,
                 reranker_fallback=True,
-                fallback_notice="精排服务暂时超时或限流，已自动降级为 RRF 混合检索排序。",
+                fallback_notice="精排服务暂不可用或返回异常，已自动降级为 RRF 混合检索排序。",
             )

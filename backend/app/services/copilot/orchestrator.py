@@ -23,6 +23,7 @@ from backend.app.services.copilot.llm_provider import (
     CopilotLLMError,
     CopilotLLMProvider,
     CopilotLLMTimeoutError,
+    action_timeout_seconds,
 )
 from backend.app.services.copilot.tools import (
     ToolOutcome,
@@ -147,16 +148,18 @@ async def stream_copilot_events(
         if req.action_type == "mock_interview"
         else ("job_match" if req.action_type == "job_diagnose" else "copilot_chat")
     )
-    usage_user_id = user.user_id or user.id
+    profile_id = user.id
+    usage_user_id = user.user_id or profile_id
     try:
         session = await load_or_create_session(db, user, req.session_id)
+        session_id = str(session.id)
         stage_msg = _STAGE_LABELS.get(req.action_type, "正在处理你的请求...")
         yield format_sse(
             "status",
             {
                 "stage": req.action_type,
                 "message": stage_msg,
-                "session_id": str(session.id),
+                "session_id": session_id,
             },
         )
 
@@ -204,15 +207,24 @@ async def stream_copilot_events(
             raise HTTPException(status_code=422, detail="暂不支持的操作类型。")
 
         async def _runner() -> None:
+            # Bound the producer, not the SSE generator: keepalives and deltas
+            # never reset the budget, and the timer cannot interrupt charging.
             try:
-                result = await _run_tool()
-                await event_queue.put(("done_tool", result))
+                if req.action_type == "search":
+                    result = await _run_tool()
+                else:
+                    async with asyncio.timeout(action_timeout_seconds(settings)) as timer:
+                        result = await _run_tool()
+                    if timer.expired():  # A provider may have suppressed cancellation.
+                        raise TimeoutError
+                event_queue.put_nowait(("done_tool", result))
             except BaseException as exc:  # noqa: BLE001
-                await event_queue.put(("error_tool", exc))
+                if isinstance(exc, TimeoutError) and req.action_type != "search":
+                    exc = CopilotLLMTimeoutError("AI 服务响应超时，本次未扣除点数。")
+                event_queue.put_nowait(("error_tool", exc))
 
         task = asyncio.create_task(_runner())
         outcome: ToolOutcome | None = None
-        keepalive_ticks = 0
         try:
             while True:
                 try:
@@ -220,13 +232,13 @@ async def stream_copilot_events(
                         event_queue.get(), timeout=_KEEPALIVE_INTERVAL_SECONDS
                     )
                 except asyncio.TimeoutError:
-                    keepalive_ticks += 1
+                    elapsed = int(time.perf_counter() - t0)
                     yield format_sse(
                         "status",
                         {
                             "stage": req.action_type,
-                            "message": f"{stage_msg}（已用时约 {keepalive_ticks * int(_KEEPALIVE_INTERVAL_SECONDS)} 秒）",
-                            "session_id": str(session.id),
+                            "message": f"{stage_msg}（已用时约 {elapsed} 秒）",
+                            "session_id": session_id,
                         },
                     )
                     continue
@@ -261,7 +273,7 @@ async def stream_copilot_events(
         if outcome.should_charge and (cost_credits > 0 or is_advanced or count_daily_llm):
             charge = await consume_copilot_quota_atomic(
                 db,
-                user.id,
+                profile_id,
                 settings,
                 cost_credits=cost_credits,
                 is_advanced=is_advanced,

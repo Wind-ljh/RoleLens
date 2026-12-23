@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
-import { Heart, RefreshCw } from "lucide-react";
+import { ArrowRight, CircleAlert, Heart, RefreshCw } from "lucide-react";
+import { Button } from "@/components/ui/button";
 
 import type { FavoriteJobItem } from "@/types/api";
 import { api } from "@/lib/api";
@@ -24,22 +26,29 @@ export function FavoritesPage({
   const [loading, setLoading] = useState(true);
   const [removingId, setRemovingId] = useState<string | null>(null);
 
-  const load = () => {
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const refresh = () => setRefreshKey((key) => key + 1);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
     setLoading(true);
-    api
-      .listFavorites()
+    setLoadFailed(false);
+    api.listFavorites(signal)
       .then((res) => {
+        if (signal.aborted) return;
         setItems(res.items);
         onCountLoaded?.(res.total);
       })
-      .catch(() => setItems([]))
-      .finally(() => setLoading(false));
-  };
-
-  useEffect(() => {
-    load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+      .catch(() => {
+        if (!signal.aborted) setLoadFailed(true);
+      })
+      .finally(() => {
+        if (!signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [refreshKey, onCountLoaded]);
 
   const handleUnsave = async (item: FavoriteJobItem) => {
     setRemovingId(item.job_id);
@@ -70,42 +79,58 @@ export function FavoritesPage({
             我的收藏与投递
           </h1>
           <span className="text-xs text-slate-500 truncate">
-            统一追踪你收藏的心仪岗位，公告内容更新时会自动提醒
+            {items.length ? `已收藏 ${items.length} 个岗位` : "集中查看心仪岗位和公告更新"}
+            {items.some(item => item.version_changed) && (
+              <span className="ml-2 font-medium text-amber-700">
+                · {items.filter(item => item.version_changed).length} 个公告有更新
+              </span>
+            )}
           </span>
         </div>
         <button
           type="button"
-          onClick={load}
-          className="inline-flex items-center gap-1.5 h-9 px-3 md:h-10 md:px-4 text-xs md:text-sm font-semibold rounded-lg border border-[#E2ECE8] bg-white hover:bg-[#F3F8F6] text-slate-700 shrink-0 transition-colors active:scale-[0.98]"
+          onClick={refresh}
+          disabled={loading || removingId !== null}
+          className="inline-flex items-center gap-1.5 h-10 px-3 md:px-4 text-xs md:text-sm font-semibold rounded-lg border border-hairline bg-white hover:bg-canvas text-slate-700 shrink-0 transition-colors active:scale-[0.98] disabled:opacity-60"
         >
-          <RefreshCw className="h-3.5 w-3.5 md:h-4 md:w-4" />
+          <RefreshCw className={`h-3.5 w-3.5 md:h-4 md:w-4 ${loading ? "motion-safe:animate-spin" : ""}`} />
           <span>刷新</span>
         </button>
       </header>
 
-      <div className="p-4 sm:p-5 w-full flex flex-col gap-3.5">
-        {loading ? (
+      <div aria-busy={loading} className="p-4 sm:p-5 w-full flex flex-col gap-3.5">
+        {loadFailed && (
+          <div role="alert" className="flex items-center gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+            <CircleAlert className="h-5 w-5 shrink-0" />
+            <span className="flex-1">{items.length ? "刷新失败，当前显示上次加载的收藏。" : "收藏加载失败，请检查网络后重试。"}</span>
+            <Button variant="outline" onClick={refresh} disabled={removingId !== null}>重试</Button>
+          </div>
+        )}
+        {loading && items.length === 0 ? (
           <>
             <Skeleton className="h-24 rounded-2xl" />
             <Skeleton className="h-24 rounded-2xl" />
           </>
-        ) : items.length === 0 ? (
-          <div className="bg-white rounded-2xl border border-[#E5E7EB] p-14 flex flex-col items-center gap-3 text-center">
+        ) : !loadFailed && items.length === 0 ? (
+          <div className="bg-white rounded-2xl border border-hairline px-6 py-12 sm:py-16 flex flex-col items-center gap-3 text-center shadow-card">
             <div className="w-12 h-12 rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-center">
               <Heart className="h-5 w-5 text-rose-400" />
             </div>
             <p className="text-sm font-semibold text-slate-800">
               暂未收藏任何岗位
             </p>
-            <p className="text-xs text-slate-500">
-              在推荐岗位或全部公开岗位列表中点击心形按钮收藏，即可在这里集中跟踪进度。
+            <p className="text-sm leading-6 text-slate-500">
+              点击岗位上的爱心，就能在这里跟踪公告变化。
             </p>
+            <Button asChild size="pill" className="mt-2">
+              <Link to="/jobs">去浏览岗位 <ArrowRight /></Link>
+            </Button>
           </div>
         ) : (
           items.map((item) => (
             <article
               key={item.feedback_id}
-              className="bg-white rounded-2xl border border-[#E2ECE8] hover:border-[#00D68F]/50 hover:shadow-[0_8px_26px_rgba(4,108,78,0.07)] p-5 flex items-center justify-between gap-4 transition-all"
+              className="bg-white rounded-2xl border border-[#E2ECE8] hover:border-[#00D68F]/50 hover:shadow-card p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 sm:gap-4 transition-all"
             >
               <div className="flex items-center gap-4 min-w-0 flex-1">
                 <CompanyAvatar name={item.company_name ?? item.title} size="md" />
@@ -142,15 +167,15 @@ export function FavoritesPage({
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
                 <motion.button
                   type="button"
                   title="取消收藏"
                   aria-label="取消收藏"
-                  disabled={removingId === item.job_id}
+                  disabled={loading || removingId !== null}
                   whileTap={{ scale: 0.85 }}
                   onClick={() => void handleUnsave(item)}
-                  className="w-8 h-8 rounded-full border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-500 flex items-center justify-center transition-colors disabled:opacity-50"
+                  className="w-10 h-10 sm:w-8 sm:h-8 rounded-full border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-500 flex items-center justify-center transition-colors disabled:opacity-50"
                 >
                   <Heart className="h-3.5 w-3.5 fill-current" />
                 </motion.button>
@@ -158,9 +183,10 @@ export function FavoritesPage({
                 <button
                   type="button"
                   onClick={() => onOpenEvidence(item.job_id)}
-                  className="h-8 px-4 rounded-full bg-mint-50 hover:bg-mint-500 text-ink-800 hover:text-ink-900 text-xs font-semibold transition-colors active:scale-[0.98]"
+                  className="h-10 sm:h-8 px-4 rounded-full bg-mint-50 hover:bg-mint-500 text-ink-800 hover:text-ink-900 text-xs font-semibold inline-flex items-center gap-1 transition-colors active:scale-[0.98]"
                 >
-                  查看详情 →
+                  <span>查看详情</span>
+                  <ArrowRight className="h-3.5 w-3.5" />
                 </button>
               </div>
             </article>

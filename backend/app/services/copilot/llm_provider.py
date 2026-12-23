@@ -5,15 +5,18 @@ from __future__ import annotations
 import inspect
 import json
 import logging
+import math
 import re
 import time
 from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from typing import Any, Protocol
 
 import httpx
 from fastapi import Depends
 
 from backend.app.core.config import Settings, get_settings
+from backend.app.core.http_client import get_http_client
 from backend.app.services.pii_sanitizer import sanitize_pii_text
 
 logger = logging.getLogger("jobpilot.copilot.llm")
@@ -283,6 +286,12 @@ def _extract_json_object(raw_text: str, *, model: str) -> dict[str, Any]:
     return parsed
 
 
+def action_timeout_seconds(settings: Settings) -> float:
+    """One finite budget for the entire tool, not a fresh budget per fallback."""
+    seconds = float(getattr(settings, "copilot_llm_timeout_seconds", 90.0))
+    return seconds if math.isfinite(seconds) and seconds > 0 else 90.0
+
+
 class OpenAICompatibleCopilotLLM:
     """OpenAI-compatible HTTP client supporting static routing & pre-first-token fallback."""
 
@@ -302,14 +311,19 @@ class OpenAICompatibleCopilotLLM:
         self.connect_timeout = float(
             getattr(settings, "copilot_llm_connect_timeout_seconds", 10.0)
         )
-        self.read_timeout = float(
-            max(
-                float(getattr(settings, "copilot_llm_read_timeout_seconds", 90.0)),
-                float(getattr(settings, "copilot_llm_timeout_seconds", 90.0)),
-            )
-        )
+        budget = action_timeout_seconds(settings)
+        read = float(getattr(settings, "copilot_llm_read_timeout_seconds", budget))
+        self.read_timeout = min(budget, read) if read > 0 else budget
         self.default_timeout = self.read_timeout
         self._transport = transport
+
+    @asynccontextmanager
+    async def _client(self) -> AsyncIterator[httpx.AsyncClient]:
+        if self._transport is None:
+            yield get_http_client()  # The application owns this pool.
+        else:
+            async with httpx.AsyncClient(transport=self._transport) as client:
+                yield client
 
     def _build_timeout(self, timeout_seconds: float | None = None) -> httpx.Timeout:
         read_t = (
@@ -369,14 +383,13 @@ class OpenAICompatibleCopilotLLM:
         parts: list[str] = []
 
         try:
-            async with httpx.AsyncClient(
-                timeout=timeout, transport=self._transport
-            ) as client:
+            async with self._client() as client:
                 async with client.stream(
                     "POST",
                     f"{self.base_url}/chat/completions",
                     headers=headers,
                     json=payload,
+                    timeout=timeout,
                 ) as resp:
                     if resp.status_code >= 400:
                         raw_err = (await resp.aread()).decode("utf-8", errors="ignore")
@@ -569,14 +582,13 @@ class OpenAICompatibleCopilotLLM:
             )
             try:
                 headers = self._headers()
-                async with httpx.AsyncClient(
-                    timeout=timeout, transport=self._transport
-                ) as client:
+                async with self._client() as client:
                     async with client.stream(
                         "POST",
                         f"{self.base_url}/chat/completions",
                         headers=headers,
                         json=payload,
+                        timeout=timeout,
                     ) as resp:
                         if resp.status_code >= 400:
                             raw_err = (await resp.aread()).decode("utf-8", errors="ignore")

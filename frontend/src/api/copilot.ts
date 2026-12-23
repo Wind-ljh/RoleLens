@@ -151,7 +151,28 @@ export async function streamCopilotChat(
   req: CopilotChatRequest,
   callbacks: CopilotStreamCallbacks,
   signal?: AbortSignal,
-  _retried = false,
+): Promise<void> {
+  if (signal?.aborted) return;
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  signal?.addEventListener("abort", cancel, { once: true });
+  const timeout = window.setTimeout(cancel, 120_000);
+  try {
+    await readChatStream(req, callbacks, controller.signal);
+    if (controller.signal.aborted && !signal?.aborted) {
+      callbacks.onError?.({ code: "timeout", status: 504, message: "等待回复超时，请检查网络和会话记录后重试。" });
+    }
+  } finally {
+    window.clearTimeout(timeout);
+    signal?.removeEventListener("abort", cancel);
+  }
+}
+
+async function readChatStream(
+  req: CopilotChatRequest,
+  callbacks: CopilotStreamCallbacks,
+  signal: AbortSignal,
+  retried = false,
 ): Promise<void> {
   let resp: Response;
   const headers: Record<string, string> = {
@@ -184,10 +205,16 @@ export async function streamCopilotChat(
 
   if (!resp.ok) {
     if (resp.status === 401) {
-      if (!_retried) {
-        const refreshed = await refreshSessionSingleFlight();
-        if (refreshed) {
-          return streamCopilotChat(req, callbacks, signal, true);
+      if (!retried) {
+        try {
+          const refreshed = await refreshSessionSingleFlight();
+          if (signal.aborted) return;
+          if (refreshed) return readChatStream(req, callbacks, signal, true);
+        } catch {
+          if (!signal.aborted) callbacks.onError?.({
+            code: "network_error", status: 0, message: "暂时无法刷新登录状态，请稍后重试。",
+          });
+          return;
         }
       }
       notifyUnauthorized();
@@ -204,7 +231,7 @@ export async function streamCopilotChat(
     } catch {
       text = "";
     }
-    callbacks.onError?.(parseHttpError(resp.status, text));
+    if (!signal.aborted) callbacks.onError?.(parseHttpError(resp.status, text));
     return;
   }
 
@@ -224,27 +251,20 @@ export async function streamCopilotChat(
   try {
     while (true) {
       const { value, done } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-
-      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
-
-      let sepIndex = buffer.indexOf("\n\n");
-      while (sepIndex !== -1) {
-        const rawFrame = buffer.slice(0, sepIndex);
-        buffer = buffer.slice(sepIndex + 2);
+      if (signal.aborted) return;
+      // Normalize after joining: CR and LF can arrive in separate chunks.
+      buffer = (buffer + decoder.decode(value, { stream: !done })).replace(/\r\n/g, "\n");
+      const frames = buffer.split("\n\n");
+      buffer = done ? "" : frames.pop() ?? "";
+      for (const rawFrame of frames) {
         const parsed = parseFrame(rawFrame);
-        if (parsed) dispatchFrame(parsed, callbacks);
-        sepIndex = buffer.indexOf("\n\n");
+        if (!parsed) continue;
+        dispatchFrame(parsed, callbacks);
+        if (parsed.event === "done" || parsed.event === "error") return;
       }
-    }
-
-    // Flush remaining decoder bytes and any trailing frame without final delimiter
-    buffer += decoder.decode().replace(/\r\n/g, "\n");
-    if (buffer.trim()) {
-      for (const rawFrame of buffer.split("\n\n")) {
-        const parsed = parseFrame(rawFrame);
-        if (parsed) dispatchFrame(parsed, callbacks);
+      if (done) {
+        callbacks.onError?.({ code: "incomplete_stream", status: 0, message: "回复未完整送达，请检查会话记录后重试。" });
+        return;
       }
     }
   } catch (err) {
@@ -254,7 +274,7 @@ export async function streamCopilotChat(
     callbacks.onError?.({
       code: "network_error",
       status: 0,
-      message: "回复传输中断，本次未扣除任何免费次数或点数，请重试。",
+      message: "回复传输中断，请检查会话记录后重试。",
     });
   } finally {
     try {

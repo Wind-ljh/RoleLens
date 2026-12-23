@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import threading
 import uuid
 from collections.abc import Generator, Sequence
 from datetime import datetime, timedelta, timezone
@@ -30,7 +31,8 @@ from backend.app.main import app
 from backend.app.models.job import Job, JobEmbedding
 from backend.app.models.resume import Resume, ResumeEmbedding
 from backend.app.models.user import UserProfile
-from backend.app.services.rec_cache import clear_all_recommendation_caches
+from backend.app.services import recommender, reranker
+from backend.app.services.rec_cache import BoundedTTLCache, clear_all_recommendation_caches
 from backend.app.services.recommender import (
     _calibrate_embedding_cosine,
     compute_job_match_breakdown,
@@ -51,6 +53,27 @@ def _compile_jsonb_sqlite(_type: Any, _compiler: Any, **_kw: Any) -> str:
 @compiles(Vector, "sqlite")
 def _compile_vector_sqlite(_type: Any, _compiler: Any, **_kw: Any) -> str:
     return "TEXT"
+
+
+def test_pool_budget_evicts_whole_results_and_accounts_for_replacement(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr("backend.app.services.rec_cache.time.monotonic", lambda: clock[0])
+    cache = BoundedTTLCache(maxsize=5, ttl_seconds=10, weight=len)
+    cache.set("first", [1, 2])
+    cache.set("second", [3, 4, 5])
+    assert cache.get("first") == [1, 2]
+    cache.set("third", [6, 7])
+    assert cache.get("second") is None
+    cache.set("first", [1, 2, 3])
+    cache.set("huge", list(range(6)))
+    assert cache.get("huge") is None and cache.get("third") == [6, 7]
+    clock[0] = 11.0
+    assert cache.get("first") is None
+    cache.set("new", [1, 2, 3])
+    assert len(cache) == 2
+    cache.clear()
+    cache.set("full", list(range(5)))
+    assert len(cache) == 1
 
 
 class _AsyncSqliteAdapter:
@@ -369,6 +392,7 @@ def test_two_layer_cache_pagination_invalidation_and_guest_skip(
     assert emb.query_calls == 1
     assert rr.calls == 1
     assert all(len(doc) <= DEFAULT_RERANKER_MAX_CHARS for doc in rr.last_docs)
+    assert rr.last_docs and all("负责 Python FastAPI 开发" in doc for doc in rr.last_docs)
 
     # 3. Repeat identical request: hits cache (0 extra Embedding/Reranker calls)
     r_warm = client.post(
@@ -651,6 +675,179 @@ def test_waterline_category_sum_and_full_recommendation_pagination(
         assert len(set(all_ids)) == 55
     finally:
         get_settings.cache_clear()
+
+
+class _StubRerankClient:
+    def __init__(self) -> None:
+        self.payload: Any = None
+        self.calls: list[tuple[str, float]] = []
+
+    async def post(self, url, *, json, headers, timeout):
+        self.calls.append((url, timeout))
+        return self
+
+    def raise_for_status(self) -> None:
+        pass
+
+    def json(self) -> Any:
+        return self.payload
+
+
+@pytest.mark.asyncio
+async def test_shared_rerank_client_validates_entire_response(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _StubRerankClient()
+    monkeypatch.setattr(reranker, "get_http_client", lambda: client)
+    safe = reranker.SafeReranker(reranker.SiliconFlowRerankerProvider(
+        api_key="test", base_url="https://offline.invalid/", timeout_seconds=1.25,
+    ))
+    valid = {"index": 0, "relevance_score": 0.8}
+    invalid = [None, [], {}, {"results": {}}, {"results": []}]
+    for row in (None, {}, valid, {"index": 1}, {"index": 1, "relevance_score": None},
+                {"index": 1, "relevance_score": "NaN"}, {"index": 1, "relevance_score": "inf"},
+                {**valid, "index": -1}, {**valid, "index": 2}, {**valid, "index": 1.5},
+                {**valid, "index": True}):
+        invalid.append({"results": [valid, row]})
+    for client.payload in invalid:
+        result = await safe.rerank_or_fallback("query", ["doc1", "doc2"])
+        assert result.reranker_fallback and result.fallback_notice
+        assert not result.reranker_used and result.scores is None
+    client.payload = {"results": [valid, {"index": "1", "relevance_score": "-2.1"}]}
+    result = await safe.rerank_or_fallback("query", ["doc1", "doc2"])
+    assert result.scores == [RerankScore(0, 0.8), RerankScore(1, -2.1)]
+    assert client.calls == [("https://offline.invalid/rerank", 1.25)] * (len(invalid) + 1)
+
+
+def test_short_fallback_cache_isolated_and_recovers(
+    qwen3_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    client = qwen3_env["client"]
+    with qwen3_env["SessionLocal"]() as s:
+        user = UserProfile(username="fallback_user")
+        s.add(user)
+        s.flush()
+        resume = Resume(
+            user_id=user.id, file_name="cv.txt", file_type="txt", file_hash="fallback",
+            resume_chunks=[{"chunk_id": "r1", "section": "skills", "text": "Python"}],
+        )
+        s.add_all([resume, Job(title="Python", description_clean="Python", source_type="single_job")])
+        s.commit()
+        headers = {"X-User-Id": str(user.id)}
+        body = {"resume_id": str(resume.id), "top_k": 1}
+
+    http = _StubRerankClient()
+    monkeypatch.setattr(reranker, "get_http_client", lambda: http)
+    now = recommender.time.monotonic()
+    monkeypatch.setattr(recommender, "time", SimpleNamespace(
+        monotonic=lambda: now, perf_counter=recommender.time.perf_counter,
+    ))
+    # As in production, each request gets a fresh provider instance.
+    endpoint = "https://a.invalid"
+    app.dependency_overrides[get_reranker_provider] = lambda: reranker.SiliconFlowRerankerProvider(
+        api_key="test", base_url=endpoint,
+    )
+
+    def request():
+        return client.post("/api/recommendations", json=body, headers=headers).json()
+
+    cold = request()
+    assert cold["reranker_fallback"] and cold["fallback_notice"] and not cold["cache_hit"]
+    cached = request()
+    assert cached["cache_hit"] and cached["fallback_notice"] == cold["fallback_notice"]
+    assert len(http.calls) == 1
+    http.payload = {"results": [{"index": 0, "relevance_score": 0.9}]}
+    endpoint = "https://b.invalid"
+    assert request()["reranker_used"] and len(http.calls) == 2
+    endpoint = "https://a.invalid"
+    now += 11
+    recovered = request()
+    assert recovered["reranker_used"] and not recovered["reranker_fallback"]
+    assert not recovered["cache_hit"] and request()["cache_hit"] and len(http.calls) == 3
+
+
+def test_full_pool_off_thread_without_reranker_or_vectors(
+    qwen3_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.app.models.skill import JobSkill
+    from backend.app.services.retriever import BM25JobIndex
+
+    client = qwen3_env["client"]
+    app.dependency_overrides[get_reranker_provider] = lambda: None
+    app.dependency_overrides[get_resume_embedding_provider] = lambda: None
+    with qwen3_env["SessionLocal"]() as s:
+        user = UserProfile(username="full_pool", available_months=2)
+        s.add(user)
+        s.flush()
+        resume = Resume(
+            user_id=user.id, file_name="resume.txt", file_type="txt", file_hash="full_pool",
+            resume_chunks=[{"chunk_id": "r1", "section": "skills", "text": "Python"}],
+            parsed_profile={"extracted_skills": ["Python"]},
+        )
+        s.add(resume)
+        # Exercise the large-set SQL branch as well as the tail beyond 200.
+        s.add_all(Job(title="Sales", source_type="single_job", description_clean="Sales")
+                  for _ in range(901))
+        for months in ("3", "三至六个月"):
+            job = Job(
+                title="Python", source_type="single_job", description_clean="Python",
+                extracted_payload={"hard_requirements": {"min_internship_months": {
+                    "raw_value": months, "evidence": {"status": "verified"},
+                }}},
+                job_skills=[JobSkill(raw_skill_name="Python", requirement_type="mandatory")],
+            )
+            s.add(job)
+        s.commit()
+        unknown_id = str(job.id)
+        headers = {"X-User-Id": str(user.id)}
+        body = {"resume_id": str(resume.id), "top_k": 5}
+
+    sql_threads: set[int] = set()
+    sql: list[str] = []
+    cpu_threads: dict[str, int] = {}
+    execute = _AsyncSqliteAdapter.execute
+    search = BM25JobIndex.search
+    tokenize = recommender._meaningful_tokens
+    tokenized: list[str] = []
+
+    async def trace_sql(self, statement, *args, **kwargs):
+        sql_threads.add(threading.get_ident())
+        sql.append(str(statement))
+        return await execute(self, statement, *args, **kwargs)
+
+    def trace_search(*args, **kwargs):
+        cpu_threads["search"] = threading.get_ident()
+        return search(*args, **kwargs)
+
+    def trace_tokens(text):
+        cpu_threads["scoring"] = threading.get_ident()
+        tokenized.append(text)
+        return tokenize(text)
+
+    monkeypatch.setattr(_AsyncSqliteAdapter, "execute", trace_sql)
+    monkeypatch.setattr(BM25JobIndex, "search", trace_search)
+    monkeypatch.setattr(recommender, "_meaningful_tokens", trace_tokens)
+    first = client.post("/api/recommendations", json=body, headers=headers).json()
+    assert first["total_matched"] == 903 and first["total_primary"] == 902
+    assert first["gated_out_items"][0]["gate_checks"][-1]["status"] == "fail"
+    item = first["primary_items"][0]
+    assert item["job_id"] == unknown_id and item["matched_skills"] == ["Python"]
+    assert item["gate_checks"][-1]["status"] == "unknown" and item["unknown_reasons"]
+    assert tokenized.count("[skills] Python\nPython") == 1
+    assert set(cpu_threads) == {"search", "scoring"}
+    assert sql_threads and sql_threads.isdisjoint(cpu_threads.values())
+    assert not any(field in stmt for stmt in sql for field in (
+        "jobs.description_chunks", "job_sources.raw_content", "job_skills.evidence_quote",
+        "FROM resume_embeddings", "FROM job_embeddings",
+    ))
+    last = client.post("/api/recommendations", json={**body, "offset": 900}, headers=headers).json()
+    assert last["cache_hit"] and not last["has_more"] and len(last["primary_items"]) == 2
+    detail = client.get(
+        f"/api/recommendations/{unknown_id}/evidence",
+        params={"resume_id": body["resume_id"]}, headers=headers,
+    ).json()
+    assert detail["gate_checks"] == item["gate_checks"]
+    assert detail["score_breakdown"] == item["score_breakdown"]
 
 
 def test_combined_skill_regex_equivalence_and_boundaries() -> None:

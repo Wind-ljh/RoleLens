@@ -2,21 +2,24 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator, Generator
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import StaticPool, create_engine
+from sqlalchemy import StaticPool, create_engine, event
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.app.core.auth import shanghai_today
+from backend.app.core.config import get_settings
 from backend.app.core.database import Base, get_db_session
 from backend.app.main import app
 from backend.app.models.community import CompanyInterviewQuestion
@@ -24,6 +27,8 @@ from backend.app.models.job import Job, JobSource, JobSourceLink
 from backend.app.models.resume import Resume
 from backend.app.models.skill import JobSkill, Skill
 from backend.app.models.user import UserProfile
+from backend.app.schemas.copilot import CopilotChatRequest
+from backend.app.services.copilot import orchestrator, tools
 from backend.app.services.copilot.llm_provider import (
     CopilotLLMError,
     CopilotLLMTimeoutError,
@@ -491,6 +496,117 @@ def test_upstream_failure_and_timeout_zero_charge(env_ctx: dict[str, Any]) -> No
     assert p2["credits"] == 5
 
 
+class _ReadPhaseAdapter(_AsyncSqliteAdapter):
+    """Exercise real ORM detach/reset; stub just the PostgreSQL XID check."""
+
+    has_xid = False
+
+    @property
+    def sync_session(self) -> Session:
+        return self._sync
+
+    def get_bind(self) -> Any:
+        return SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+
+    async def scalar(self, stmt: Any) -> bool:
+        assert "pg_current_xact_id_if_assigned() IS NULL" in str(stmt)
+        return not self.has_xid
+
+    async def reset(self) -> None:
+        self._sync.reset()
+
+
+@pytest.mark.asyncio
+async def test_read_release_preserves_pending_flushed_and_explicit_work(env_ctx: dict[str, Any]) -> None:
+    with env_ctx["SessionLocal"]() as s:
+        db = _ReadPhaseAdapter(s)
+        user = s.get(UserProfile, env_ctx["user_id"])
+        user.credits = 1
+        await tools._release_tool_reads(db)
+        assert user in s.dirty
+        s.flush()
+        db.has_xid = True
+        await tools._release_tool_reads(db)
+        assert s.in_transaction() and user in s
+        s.rollback()
+        db.has_xid = False
+        with s.begin():
+            assert s.get(UserProfile, env_ctx["user_id"]).credits == 5
+            await tools._release_tool_reads(db)
+            assert s.in_transaction()
+
+
+@pytest.mark.asyncio
+async def test_model_wait_releases_reads_and_mock_turn_can_still_save(env_ctx: dict[str, Any]) -> None:
+    with env_ctx["SessionLocal"]() as s:
+        db = _ReadPhaseAdapter(s)
+
+        class Model:
+            async def generate_json(self, **kwargs: Any) -> dict[str, str]:
+                assert not s.in_transaction()
+                return {"interviewer_prompt": "请继续"}
+
+            async def stream_text(self, **kwargs: Any) -> AsyncIterator[str]:
+                assert not s.in_transaction()
+                yield "匹配分析"
+
+        sid = None
+        for action in ("job_diagnose", "mock_interview", "mock_interview"):
+            user = s.get(UserProfile, env_ctx["user_id"])
+            req = CopilotChatRequest(action_type=action, session_id=sid, job_id=env_ctx["job_id"])
+            stream = orchestrator.stream_copilot_events(
+                db=db, user=user, settings=get_settings(), req=req, llm=Model(),
+                cost_credits=1, is_advanced=False, count_daily_llm=False,
+            )
+            events = dict(_parse_sse("".join([frame async for frame in stream])))
+            assert "done" in events, events
+            sid = events["done"]["session_id"]
+        assert events["card"]["round"] == 2
+        assert s.get(UserProfile, env_ctx["user_id"]).credits == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("disconnect", [False, True])
+async def test_stream_deadline_keepalive_and_disconnect_cleanup(
+    env_ctx: dict[str, Any], monkeypatch: pytest.MonkeyPatch, disconnect: bool,
+) -> None:
+    monkeypatch.setattr(orchestrator, "_KEEPALIVE_INTERVAL_SECONDS", 0.01)
+    cfg = get_settings().model_copy(update={"copilot_llm_timeout_seconds": 0.15})
+    closed = asyncio.Event()
+
+    class Stalled:
+        async def stream_text(self, **kwargs: Any) -> AsyncIterator[str]:
+            try:
+                yield "首段"
+                await asyncio.Event().wait()
+            finally:
+                closed.set()
+
+    with env_ctx["SessionLocal"]() as s:
+        user = s.get(UserProfile, env_ctx["user_id"])
+        stream = orchestrator.stream_copilot_events(
+            db=_ReadPhaseAdapter(s), user=user, settings=cfg, llm=Stalled(),
+            req=CopilotChatRequest(action_type="general_qa", message="求职建议"),
+            cost_credits=1, is_advanced=False, count_daily_llm=True,
+        )
+        async with asyncio.timeout(2):
+            assert "event: status" in await anext(stream)
+            frame = await anext(stream)
+            while "event: status" in frame:
+                frame = await anext(stream)
+            assert "首段" in frame
+            assert "已用时" in await anext(stream)
+            if disconnect:
+                await stream.aclose()
+            else:
+                events = dict(_parse_sse("".join([frame async for frame in stream])))
+                assert events["error"]["code"] == "upstream_timeout"
+                assert not {"done", "quota"}.intersection(events)
+        assert closed.is_set()
+        profile = s.get(UserProfile, env_ctx["user_id"])
+        assert (profile.credits, profile.daily_llm_calls) == (5, 0)
+
+
 def test_zero_result_probe_and_three_state_partial_patch(env_ctx: dict[str, Any]) -> None:
     client: TestClient = env_ctx["client"]
     headers = {"X-User-Id": str(env_ctx["user_id"])}
@@ -544,6 +660,63 @@ def test_zero_result_probe_and_three_state_partial_patch(env_ctx: dict[str, Any]
     assert sess2["search_context"]["category"] == "AI"
     assert sess2["search_context"]["published_within_days"] is None
     assert sess2["version"] == v1 + 1
+
+
+@pytest.mark.parametrize("months, expected", [(None, 2), (3, 1)])
+def test_zero_result_batches_skill_and_relaxation_counts(
+    env_ctx: dict[str, Any], months: int | None, expected: int,
+) -> None:
+    with env_ctx["SessionLocal"]() as s:
+        for key, status in (("job_id", "verified"), ("job2_id", "unverified")):
+            s.get(Job, env_ctx[key]).extracted_payload = {
+                "hard_requirements": {
+                    "min_internship_months": {"raw_value": "6", "evidence": {"status": status}}
+                }
+            }
+        s.get(Resume, env_ctx["resume_id"]).parsed_profile = {
+            "extracted_skills": ["MISS", "", "Redis", "实习", "星辰"]
+        }
+        s.commit()
+        engine = s.get_bind()
+
+    queries = []
+
+    def capture(_conn: Any, _cursor: Any, sql: str, *_args: Any) -> None:
+        queries.append(sql)
+
+    headers = {"X-User-Id": str(env_ctx["user_id"])}
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        resp = env_ctx["client"].post(
+            "/api/copilot/chat/stream", headers=headers,
+            json={"action_type": "search", "search_patch": {
+                "keyword": "miss", "job_type": "intern", "published_within_days": 30,
+                "max_internship_months": months,
+            }},
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    events = dict(_parse_sse(resp.text))
+    chips = events["card"]["relaxation_options"]
+    assert chips[0]["apply_patch"] == {"keyword": None}
+    assert chips[0]["resulting_count"] == expected
+    assert [(c["apply_patch"], c["resulting_count"]) for c in chips[-2:]] == [
+        ({"keyword": "Redis"}, expected), ({"keyword": "实习"}, expected),
+    ]
+    assert sum("FROM jobs" in sql for sql in queries) == 2
+    assert not any("embeddings" in sql for sql in queries)
+
+    # Applying the advertised patch must reproduce the exact count and ordering.
+    relaxed = env_ctx["client"].post(
+        "/api/copilot/chat/stream", headers=headers,
+        json={"action_type": "search", "session_id": events["done"]["session_id"],
+              "search_patch": chips[0]["apply_patch"]},
+    )
+    card = dict(_parse_sse(relaxed.text))["card"]
+    assert card["total_matched"] == expected
+    assert [item["job_id"] for item in card["items"]] == [
+        str(env_ctx["job_id"]), str(env_ctx["job2_id"])
+    ][-expected:]
 
 
 def test_anti_fabrication_and_cover_letter_pii_isolation(env_ctx: dict[str, Any]) -> None:

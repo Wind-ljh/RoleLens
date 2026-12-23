@@ -173,6 +173,35 @@ const AUTH_NO_REFRESH_PATHS = new Set<string>([
   "/api/auth/logout",
 ]);
 
+const REQUEST_TIMEOUT = 15_000;
+const PROCESSING_TIMEOUT = 60_000;
+
+async function fetchJson<T>(url: string, init: RequestInit, timeoutMs: number): Promise<T> {
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  if (init.signal?.aborted) cancel();
+  init.signal?.addEventListener("abort", cancel, { once: true });
+  const timer = window.setTimeout(cancel, timeoutMs);
+  try {
+    const resp = await fetch(url, { ...init, signal: controller.signal });
+    if (!resp.ok) {
+      const error = await resp.json().catch(() => null);
+      throw new ApiError(resp.status, error?.detail ?? null);
+    }
+    return (await resp.json()) as T;
+  } catch (err) {
+    if (init.signal?.aborted || err instanceof ApiError) throw err;
+    if (controller.signal.aborted || (err instanceof DOMException && err.name === "TimeoutError")) {
+      throw new ApiError(504, "请求超时，请稍后重试。");
+    }
+    if (err instanceof SyntaxError) throw new ApiError(502, "服务器响应异常，请稍后重试。");
+    throw new ApiError(0, "无法连接到服务器，请检查网络后重试。");
+  } finally {
+    window.clearTimeout(timer);
+    init.signal?.removeEventListener("abort", cancel);
+  }
+}
+
 let inFlightRefreshPromise: Promise<AuthTokenResponse | null> | null = null;
 
 /**
@@ -183,17 +212,17 @@ export function refreshSessionSingleFlight(): Promise<AuthTokenResponse | null> 
   if (inFlightRefreshPromise) return inFlightRefreshPromise;
   inFlightRefreshPromise = (async () => {
     try {
-      const resp = await fetch(`${API_BASE}/api/auth/refresh`, {
-        method: "POST",
-        credentials: "include",
-      });
-      if (!resp.ok) return null;
-      const data = (await resp.json()) as AuthTokenResponse;
+      const data = await fetchJson<AuthTokenResponse>(
+        `${API_BASE}/api/auth/refresh`,
+        { method: "POST", credentials: "include" },
+        REQUEST_TIMEOUT,
+      );
       if (!data?.access_token) return null;
       saveAuthToken(data.access_token);
       return data;
-    } catch {
-      return null;
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) return null;
+      throw err;
     } finally {
       inFlightRefreshPromise = null;
     }
@@ -224,54 +253,23 @@ async function request<T>(
     headers["Content-Type"] = "application/json";
     body = JSON.stringify(options.json);
   }
-  let resp: Response;
+  const processing = path === "/api/recommendations" ||
+    (path.startsWith("/api/resumes/") && (method === "POST" || method === "PATCH"));
   try {
-    resp = await fetch(buildUrl(path, options.query), {
-      method,
-      headers,
-      body,
-      credentials: "include",
-      signal: options.signal,
-    });
+    return await fetchJson<T>(
+      buildUrl(path, options.query),
+      { method, headers, body, credentials: "include", signal: options.signal },
+      processing ? PROCESSING_TIMEOUT : REQUEST_TIMEOUT,
+    );
   } catch (err) {
-    if (err instanceof DOMException && err.name === "AbortError") {
-      throw err;
-    }
-    const isTimeout =
-      (err instanceof DOMException && err.name === "TimeoutError") ||
-      (err instanceof Error && /timeout|timed out|abort/i.test(err.message));
-    if (isTimeout) {
-      throw new ApiError(504, "请求超时，请稍后重试。");
-    }
-    throw new ApiError(0, "无法连接到服务器，请确认后端服务已启动后重试。");
-  }
-  if (!resp.ok) {
-    if (
-      resp.status === 401 &&
-      !options._retried &&
-      !AUTH_NO_REFRESH_PATHS.has(path)
-    ) {
-      const refreshed = await refreshSessionSingleFlight();
-      if (refreshed) {
+    if (err instanceof ApiError && err.status === 401 && !AUTH_NO_REFRESH_PATHS.has(path)) {
+      if (!options._retried && await refreshSessionSingleFlight()) {
         return request<T>(method, path, { ...options, _retried: true });
       }
       notifyUnauthorized();
-    } else if (
-      resp.status === 401 &&
-      !AUTH_NO_REFRESH_PATHS.has(path)
-    ) {
-      notifyUnauthorized();
     }
-
-    let detail: unknown = null;
-    try {
-      detail = ((await resp.json()) as { detail?: unknown }).detail ?? null;
-    } catch {
-      detail = null;
-    }
-    throw new ApiError(resp.status, detail);
+    throw err;
   }
-  return (await resp.json()) as T;
 }
 
 export interface ListJobsParams {
@@ -323,7 +321,8 @@ export const api = {
   },
   uploadResumeText: (body: ResumeTextUploadRequest) =>
     request<ResumeDetail>("POST", "/api/resumes/upload-text", { json: body }),
-  getResume: (resumeId: string) => request<ResumeDetail>("GET", `/api/resumes/${resumeId}`),
+  getResume: (resumeId: string, signal?: AbortSignal) =>
+    request<ResumeDetail>("GET", `/api/resumes/${resumeId}`, { signal }),
   patchResume: (resumeId: string, patch: ResumePatchRequest) =>
     request<ResumeDetail>("PATCH", `/api/resumes/${resumeId}`, { json: patch }),
   activateResume: (resumeId: string) =>
@@ -353,7 +352,7 @@ export const api = {
   // Job feedback & favorites
   submitFeedback: (req: FeedbackRequest) =>
     request<FeedbackResponse>("POST", "/api/feedback", { json: req }),
-  listFavorites: () => request<FavoritesResponse>("GET", "/api/favorites"),
+  listFavorites: (signal?: AbortSignal) => request<FavoritesResponse>("GET", "/api/favorites", { signal }),
   removeFavorite: (jobId: string) =>
     request<{ job_id: string; removed: boolean; remaining_favorites: number }>(
       "DELETE",
@@ -366,12 +365,12 @@ export const api = {
     request<CreditsPolicyResponse>("GET", "/api/meta/credits-policy"),
 
   // Companies & interview questions
-  getInterviewOverview: () =>
-    request<InterviewHubOverviewResponse>("GET", "/api/companies/interviews/overview"),
+  getInterviewOverview: (signal?: AbortSignal) =>
+    request<InterviewHubOverviewResponse>("GET", "/api/companies/interviews/overview", { signal }),
   searchInterviewHub: (q: string) =>
     request<InterviewSearchResponse>("GET", "/api/companies/interviews/search", { query: { q } }),
-  getCompanyDetail: (name: string) =>
-    request<CompanyDetailResponse>("GET", "/api/companies/detail", { query: { name } }),
+  getCompanyDetail: (name: string, signal?: AbortSignal) =>
+    request<CompanyDetailResponse>("GET", "/api/companies/detail", { query: { name }, signal }),
   shareInterviewQuestion: (req: InterviewQuestionCreateRequest) =>
     request<InterviewQuestionCreateResponse>("POST", "/api/companies/questions", { json: req }),
 

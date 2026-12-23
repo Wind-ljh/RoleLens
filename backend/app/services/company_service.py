@@ -12,11 +12,11 @@ from fastapi import HTTPException
 from sqlalchemy import case, desc, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import load_only, selectinload
 
 from backend.app.core.config import Settings
 from backend.app.models.community import CompanyInterviewQuestion
-from backend.app.models.job import Job, JobSourceLink
+from backend.app.models.job import Job, JobSource, JobSourceLink
 from backend.app.models.user import UserProfile
 from backend.app.schemas.company import (
     CommunitySearchLink,
@@ -368,33 +368,31 @@ async def get_company_detail(
         func.lower(func.trim(Job.company_name)) == cleaned_name.lower(),
     )
 
-    active_job_count = (
-        await db.execute(select(func.count(func.distinct(Job.id))).where(*base_filter))
-    ).scalar_one()
-
-    if active_job_count == 0:
-        return CompanyDetailResponse(
-            company_name=cleaned_name,
-            active_job_count=0,
-            cities=[],
-            categories=[],
-            source_platforms=[],
-            intro_snippets=[],
-            active_jobs=[],
-            community_search_links=links,
-            disclaimer=COMPANY_DISCLAIMER,
-            interview_question_count=q_count,
-            interview_questions=q_items,
-        )
-
+    # Aggregates and intro anchors cover all matches, not just the displayed jobs.
     eff_pub_expr = effective_published_at_expr()
     stmt = (
         select(Job)
         .where(*base_filter)
-        .options(selectinload(Job.source_links).selectinload(JobSourceLink.source))
+        .options(
+            load_only(
+                Job.id,
+                Job.title,
+                Job.city,
+                Job.category,
+                Job.salary_raw,
+                Job.source_type,
+                Job.published_at,
+                Job.description_chunks,
+                raiseload=True,
+            ),
+            selectinload(Job.source_links)
+            .load_only(JobSourceLink.job_id, JobSourceLink.source_id, raiseload=True)
+            .joinedload(JobSourceLink.source)
+            .load_only(JobSource.source_platform, JobSource.published_at, raiseload=True),
+        )
         .order_by(eff_pub_expr.desc().nullslast(), Job.created_at.desc())
     )
-    jobs = list((await db.execute(stmt)).scalars().all())
+    jobs = (await db.execute(stmt)).scalars().all()
 
     cities: list[str] = []
     categories: list[str] = []
@@ -434,7 +432,7 @@ async def get_company_detail(
 
     return CompanyDetailResponse(
         company_name=cleaned_name,
-        active_job_count=int(active_job_count),
+        active_job_count=len(jobs),
         cities=cities,
         categories=categories,
         source_platforms=source_platforms,
@@ -469,41 +467,6 @@ async def get_interview_hub_overview(
     thirty_days_ago = now_utc - timedelta(days=30)
     effective_filter = CompanyInterviewQuestion.status.in_(("published", "approved"))
 
-    # 1. Total distinct real companies with published questions
-    company_count = int(
-        (
-            await db.execute(
-                select(func.count(func.distinct(func.trim(CompanyInterviewQuestion.company_name))))
-                .where(effective_filter)
-            )
-        ).scalar_one()
-        or 0
-    )
-
-    # 2. Total published questions
-    question_count = int(
-        (
-            await db.execute(
-                select(func.count(CompanyInterviewQuestion.id)).where(effective_filter)
-            )
-        ).scalar_one()
-        or 0
-    )
-
-    # 3. New questions published within recent 30 days
-    recent_30d_count = int(
-        (
-            await db.execute(
-                select(func.count(CompanyInterviewQuestion.id)).where(
-                    effective_filter,
-                    CompanyInterviewQuestion.created_at >= thirty_days_ago,
-                )
-            )
-        ).scalar_one()
-        or 0
-    )
-
-    # 4. Latest 5 real alumni shares
     recent_shares_rows = (
         await db.execute(
             select(CompanyInterviewQuestion)
@@ -531,7 +494,6 @@ async def get_interview_hub_overview(
             )
         )
 
-    # 5. Real companies aggregation ordered by latest_updated_at DESC, question_count DESC
     comp_stmt = (
         select(
             func.trim(CompanyInterviewQuestion.company_name).label("comp_name"),
@@ -553,6 +515,23 @@ async def get_interview_hub_overview(
         .order_by(desc("max_created"), desc("q_cnt"))
     )
     comp_rows = (await db.execute(comp_stmt)).all()
+    company_count = len({r.comp_name for r in comp_rows})
+    question_count = sum(r.q_cnt for r in comp_rows)
+    recent_30d_count = sum(r.recent_cnt for r in comp_rows)
+
+    company_keys = {r.comp_name.strip().lower() for r in comp_rows if r.comp_name.strip()}
+    stats_by_company = {}
+    if company_keys:
+        job_key = func.lower(func.trim(Job.company_name))
+        stats_stmt = (
+            select(job_key, func.count(Job.id), func.max(Job.category))
+            .where(Job.is_active.is_(True), job_key.in_(company_keys))
+            .group_by(job_key)
+        )
+        stats_by_company = {
+            name: (count, category)
+            for name, count, category in (await db.execute(stats_stmt)).all()
+        }
 
     companies: list[CompanyOverviewItem] = []
     for r in comp_rows:
@@ -564,22 +543,8 @@ async def get_interview_hub_overview(
         rec_cnt = int(r.recent_cnt or 0)
         max_dt = ensure_utc(r.max_created) or r.max_created or now_utc
 
-        # Extract active job count and top category from Jobs table if available
-        job_stats = (
-            await db.execute(
-                select(
-                    func.count(Job.id).label("active_jobs"),
-                    func.max(Job.category).label("top_cat"),
-                ).where(
-                    Job.is_active.is_(True),
-                    func.lower(func.trim(Job.company_name)) == c_name.lower(),
-                )
-            )
-        ).one_or_none()
-
-        active_jobs = int(job_stats.active_jobs or 0) if job_stats else 0
-        top_cat = str(job_stats.top_cat or "") if job_stats and job_stats.top_cat else None
-        final_category = COMPANY_INDUSTRY_CATEGORY_MAP.get(c_name) or top_cat
+        active_jobs, top_cat = stats_by_company.get(c_name.lower(), (0, None))
+        final_category = COMPANY_INDUSTRY_CATEGORY_MAP.get(c_name) or top_cat or None
 
         companies.append(
             CompanyOverviewItem(

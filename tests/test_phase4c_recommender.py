@@ -22,6 +22,7 @@ from collections.abc import Generator, Sequence
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+import fitz
 import httpx
 import pytest
 from docx import Document
@@ -33,7 +34,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session, sessionmaker
 
-from backend.app.api.recommendations import get_reranker_provider
+from backend.app.api.recommendations import get_reranker_provider, list_favorites
 from backend.app.api.resumes import get_resume_embedding_provider
 from backend.app.core.auth import (
     QuotaChecker,
@@ -42,6 +43,7 @@ from backend.app.core.auth import (
 )
 from backend.app.core.database import Base, get_db_session
 from backend.app.main import app
+from backend.app.models.community import CompanyInterviewQuestion
 from backend.app.models.job import (
     Job,
     JobEmbedding,
@@ -54,6 +56,7 @@ from backend.app.models.recommendation import RecommendationImpression, UserFeed
 from backend.app.models.resume import Resume
 from backend.app.models.skill import JobSkill, Skill
 from backend.app.models.user import UserProfile
+from backend.app.services.company_service import get_interview_hub_overview
 from backend.app.services.pii_sanitizer import (
     REDACTED,
     build_outbound_resume_text,
@@ -76,11 +79,13 @@ def _compile_vector_sqlite(_type: Any, _compiler: Any, **_kw: Any) -> str:
 class _AsyncSqliteAdapter:
     def __init__(self, sync_session: Session) -> None:
         self._sync = sync_session
+        self.query_count = 0
 
     def add(self, instance: object) -> None:
         self._sync.add(instance)
 
     async def execute(self, statement: Any, *args: Any, **kwargs: Any) -> Any:
+        self.query_count += 1
         return self._sync.execute(statement, *args, **kwargs)
 
     async def get(self, entity: Any, ident: Any) -> Any:
@@ -497,6 +502,76 @@ def _seed_recommendation_fixture(SessionLocal: Any) -> dict[str, Any]:
         }
 
 
+def test_pdf_upload_rejects_bad_header_then_parses_valid_file(phase4c_env: dict[str, Any]) -> None:
+    client = phase4c_env["client"]
+    path = "/api/resumes/upload"
+    invalid = client.post(path, files={"file": ("cv.pdf", b"invalid", "application/pdf")})
+    assert invalid.status_code == 400
+    assert "Invalid PDF header" in invalid.json()["detail"]
+
+    with fitz.open() as doc:
+        doc.new_page().insert_text((50, 60), "Skills\nPython, SQL, FastAPI")
+        pdf = doc.tobytes()
+    uploaded = client.post(path, files={"file": ("cv.pdf", pdf, "application/pdf")})
+    assert uploaded.status_code == 200
+    assert any("Python" in c["text"] for c in uploaded.json()["resume_chunks"])
+
+
+@pytest.mark.asyncio
+async def test_interview_overview_batches_active_jobs(phase4c_env: dict[str, Any]) -> None:
+    ids = _seed_recommendation_fixture(phase4c_env["SessionLocal"])
+    with phase4c_env["SessionLocal"]() as session:
+        db = _AsyncSqliteAdapter(session)
+        empty = await get_interview_hub_overview(db)
+        assert empty.company_count == empty.question_count == empty.recent_30d_count == 0
+        assert empty.companies == []
+
+        now = datetime.now(timezone.utc)
+        for name, status, days in [
+            ("星辰智能", "approved", 1), (" 星辰智能 ", "published", 35),
+            ("深空实验室", "published", 2), ("无在招岗位", "approved", 3),
+            ("未审核", "pending", 0), ("未通过", "rejected", 0),
+        ]:
+            session.add(CompanyInterviewQuestion(
+                user_id=uuid.UUID(ids["user_id"]), company_name=name,
+                normalized_company_name=name.strip(), job_title="工程师",
+                interview_round="first", question_type="algorithm",
+                question_text="面试题", question_hash=uuid.uuid4().hex,
+                status=status, created_at=now - timedelta(days=days),
+            ))
+        session.get(Job, uuid.UUID(ids["job_fail_id"])).is_active = False
+        session.flush()
+        db.query_count = 0
+        overview = await get_interview_hub_overview(db)
+        assert db.query_count <= 3
+        assert (overview.company_count, overview.question_count, overview.recent_30d_count) == (3, 4, 3)
+        assert [c.active_job_count for c in overview.companies] == [1, 0, 0]
+        assert overview.companies[0].question_count == 2
+        assert len(overview.latest_shares) == 4
+
+
+@pytest.mark.asyncio
+async def test_favorites_batch_versions_and_keep_latest_save(phase4c_env: dict[str, Any]) -> None:
+    ids = _seed_recommendation_fixture(phase4c_env["SessionLocal"])
+    with phase4c_env["SessionLocal"]() as session:
+        user = session.get(UserProfile, uuid.UUID(ids["user_id"]))
+        now = datetime.now(timezone.utc)
+        for days, key in enumerate(["job_pass_id", "job_fail_id", "job_pass_id"]):
+            session.add(UserFeedback(
+                user_id=user.id, job_id=uuid.UUID(ids[key]), action="saved",
+                created_at=now - timedelta(days=days),
+            ))
+        session.flush()
+        db = _AsyncSqliteAdapter(session)
+        favorites = await list_favorites(user=user, db=db)
+        assert db.query_count == 1
+        assert favorites.total == 2
+        first, second = favorites.items
+        assert first.saved_at.replace(tzinfo=timezone.utc) == now
+        assert first.latest_version_id is not None and not first.version_changed
+        assert second.latest_version_id is None and not second.version_changed
+
+
 def test_recommendations_three_state_gates_formula_and_evidence(
     phase4c_env: dict[str, Any],
 ) -> None:
@@ -784,6 +859,12 @@ def test_quota_checker_429_resume_crud_and_favorites_saved_version(
     )
     assert fb_resp.status_code == 200
     assert fb_resp.json()["saved_version_id"] is not None
+    repeated = client.post(
+        "/api/feedback",
+        json={"job_id": ids["job_pass_id"], "action": "saved", "reason_tags": ["技术匹配"]},
+        headers={"X-User-Id": ids["user_id"]},
+    )
+    assert repeated.json()["id"] == fb_resp.json()["id"]
 
     fav_before = client.get("/api/favorites", headers={"X-User-Id": ids["user_id"]}).json()
     assert fav_before["total"] == 1

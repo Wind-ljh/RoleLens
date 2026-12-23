@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
@@ -90,7 +90,7 @@ function CompanyCardGrid({
             whileHover={reduced ? undefined : { y: -2 }}
             transition={{ duration: 0.18 }}
             onClick={() => onOpen(comp.company_name)}
-            className="text-left rounded-2xl bg-white border border-[#E5E7EB] hover:border-mint-500/70 p-4 flex flex-col justify-between gap-3.5 transition-all shadow-sm hover:shadow-md min-w-0"
+            className="text-left rounded-2xl bg-white border border-[#E5E7EB] hover:border-mint-500/70 p-4 flex flex-col justify-between gap-3.5 transition-all shadow-card hover:shadow-card-hover min-w-0"
           >
             <div className="flex items-start gap-3 min-w-0">
               <CompanyAvatar name={comp.company_name} size="sm" />
@@ -105,7 +105,7 @@ function CompanyCardGrid({
                     </span>
                   )}
                 </div>
-                <span className="text-[11px] text-slate-400 truncate">
+                <span className="text-[11px] text-slate-500 truncate">
                   {updatedText}
                   {(comp.active_job_count ?? 0) > 0 && ` · ${comp.active_job_count}个岗位`}
                 </span>
@@ -180,22 +180,22 @@ export function InterviewHubPage({
 
   const freeDailyRemaining = profile?.free_daily_advanced_remaining ?? 1;
 
-  // Fetch real aggregated overview from backend
-  const loadOverview = useCallback(async () => {
-    try {
-      setLoadingOverview(true);
-      const data = await api.getInterviewOverview();
-      setOverviewData(data);
-    } catch (err) {
-      console.error("Failed to load interview overview:", err);
-    } finally {
-      setLoadingOverview(false);
-    }
-  }, []);
+  const [overviewFailed, setOverviewFailed] = useState(false);
+  const [overviewRetry, setOverviewRetry] = useState(0);
+  const [bankFailed, setBankFailed] = useState(false);
+  const [bankRetry, setBankRetry] = useState(0);
 
   useEffect(() => {
-    void loadOverview();
-  }, [loadOverview, refreshToken]);
+    const controller = new AbortController();
+    const { signal } = controller;
+    setLoadingOverview(true);
+    setOverviewFailed(false);
+    api.getInterviewOverview(signal)
+      .then((data) => { if (!signal.aborted) setOverviewData(data); })
+      .catch(() => { if (!signal.aborted) setOverviewFailed(true); })
+      .finally(() => { if (!signal.aborted) setLoadingOverview(false); });
+    return () => controller.abort();
+  }, [overviewRetry, refreshToken]);
 
   // Animated counters directly bound to real DB aggregation
   const statCompanies = useCountUp(overviewData?.company_count ?? 0, reduced);
@@ -205,34 +205,26 @@ export function InterviewHubPage({
   // Fetch company question bank strictly from real database
   useEffect(() => {
     if (!selectedCompany) return;
-    let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     setLoadingBank(true);
+    setBankFailed(false);
+    setQuestions([]);
     setRoundFilter("all");
     setTypeFilter("all");
     setDetailSearch("");
 
-    api
-      .getCompanyDetail(selectedCompany)
+    api.getCompanyDetail(selectedCompany, signal)
       .then((res) => {
-        if (cancelled) return;
+        if (signal.aborted) return;
         const live = res.interview_questions ?? [];
         setQuestions(live);
         setExpandedIds(live[0] ? new Set([live[0].id]) : new Set());
       })
-      .catch((err) => {
-        if (cancelled) return;
-        console.error("Failed to load company detail questions:", err);
-        setQuestions([]);
-        setExpandedIds(new Set());
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingBank(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedCompany, refreshToken]);
+      .catch(() => { if (!signal.aborted) setBankFailed(true); })
+      .finally(() => { if (!signal.aborted) setLoadingBank(false); });
+    return () => controller.abort();
+  }, [selectedCompany, refreshToken, bankRetry]);
 
   const filteredQuestions = useMemo(() => {
     const q = detailSearch.trim().toLowerCase();
@@ -363,7 +355,7 @@ export function InterviewHubPage({
                 placeholder="搜索已收录的企业或面试真题..."
                 className={cn(
                   "pl-10 h-11 rounded-xl bg-[#F7F8FA] text-xs",
-                  hasSearchQuery && "pr-10",
+                  hasSearchQuery && "pr-11",
                 )}
               />
               {hasSearchQuery && (
@@ -371,16 +363,16 @@ export function InterviewHubPage({
                   type="button"
                   onClick={() => setOverviewQuery("")}
                   aria-label="清空搜索"
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 transition-colors"
+                  className="absolute right-0.5 top-1/2 -translate-y-1/2 inline-flex h-10 w-10 items-center justify-center rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 transition-colors"
                 >
-                  <X className="h-3.5 w-3.5" />
+                  <X className="h-4 w-4" />
                 </button>
               )}
             </div>
 
             {/* Real latest shares ticker */}
             <div className="flex items-center gap-2 overflow-x-auto pb-0.5 text-xs">
-              <span className="text-[11px] font-medium text-slate-400 shrink-0">
+              <span className="text-[11px] font-medium text-slate-500 shrink-0">
                 最新校友分享
               </span>
               {latestShares.length > 0 ? (
@@ -399,7 +391,7 @@ export function InterviewHubPage({
                   </button>
                 ))
               ) : (
-                <span className="text-slate-400 text-[11px]">
+                <span className="text-slate-500 text-[11px]">
                   暂无最新面经分享，欢迎成为首位校友贡献者
                 </span>
               )}
@@ -411,9 +403,14 @@ export function InterviewHubPage({
         <div className="p-4 sm:p-6 md:p-8 max-w-[1220px] w-full mx-auto flex flex-col gap-6">
           {loadingOverview ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              <Skeleton className="h-44 rounded-2xl" />
-              <Skeleton className="h-44 rounded-2xl" />
-              <Skeleton className="h-44 rounded-2xl" />
+              <Skeleton className="h-[112px] rounded-2xl" />
+              <Skeleton className="h-[112px] rounded-2xl" />
+              <Skeleton className="hidden sm:block h-[112px] rounded-2xl" />
+            </div>
+          ) : overviewFailed ? (
+            <div role="alert" className="flex items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+              题库加载失败，请检查网络后重试。
+              <Button variant="outline" onClick={() => setOverviewRetry((n) => n + 1)}>重试</Button>
             </div>
           ) : allCompanies.length === 0 ? (
             /* Database completely empty */
@@ -474,7 +471,7 @@ export function InterviewHubPage({
               </div>
 
               <div className="flex flex-col gap-4">
-                <div className="flex items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
                   <h2 className="text-sm font-bold text-slate-900">
                     先看看其他已收录企业
                   </h2>
@@ -497,11 +494,11 @@ export function InterviewHubPage({
             </div>
           ) : (
             <div className="flex flex-col gap-6">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                 <h2 className="text-sm font-bold text-slate-900">
                   {hasSearchQuery ? `匹配企业（${filteredCompanies.length} 家）` : "已收录真题企业"}
                 </h2>
-                <span className="text-[11px] text-slate-400">
+                <span className="hidden sm:inline text-[11px] text-slate-500">
                   点击企业卡片直达真题库并一键生成备考突击包
                 </span>
               </div>
@@ -586,7 +583,9 @@ export function InterviewHubPage({
               <Target className="h-3.5 w-3.5" />
               <span>生成我的专属突击包</span>
               <span className="ml-1 px-1.5 py-0.5 rounded-full bg-white/80 text-ink-900 text-[10px] font-semibold">
-                {freeDailyRemaining > 0 ? "今日免费 1/1" : "-2 点"}
+                {freeDailyRemaining > 0
+                  ? `今日免费 ${Math.min(freeDailyRemaining, 1)}/1`
+                  : "-2 点"}
               </span>
             </Button>
           </div>
@@ -634,7 +633,7 @@ export function InterviewHubPage({
                 value={detailSearch}
                 onChange={(e) => setDetailSearch(e.target.value)}
                 placeholder="在该司真题中搜索关键词…"
-                className="h-8 pl-8 text-xs bg-[#F7F8FA]"
+                className="h-10 md:h-8 pl-8 text-xs bg-[#F7F8FA]"
               />
             </div>
           </div>
@@ -679,6 +678,11 @@ export function InterviewHubPage({
             <Skeleton className="h-44 rounded-2xl" />
             <Skeleton className="h-44 rounded-2xl" />
           </div>
+        ) : bankFailed ? (
+          <div role="alert" className="flex items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+            面试题加载失败，请检查网络后重试。
+            <Button variant="outline" onClick={() => setBankRetry((n) => n + 1)}>重试</Button>
+          </div>
         ) : filteredQuestions.length === 0 ? (
           <div className="bg-white rounded-2xl border border-[#E5E7EB] p-12 text-center flex flex-col items-center justify-center gap-3 text-xs text-slate-500">
             <p>该企业暂无匹配的真实面试题。</p>
@@ -711,7 +715,7 @@ export function InterviewHubPage({
                         {q.job_title}
                       </span>
                     </div>
-                    <span className="text-slate-400">
+                    <span className="text-slate-500">
                       {new Date(q.created_at).toLocaleDateString("zh-CN")}
                     </span>
                   </div>
@@ -760,7 +764,7 @@ export function InterviewHubPage({
                   )}
 
                   <div className="pt-3 border-t border-[#E5E7EB]/80 flex flex-wrap items-center justify-between gap-3 text-xs">
-                    <span className="text-slate-400">真实校友分享</span>
+                    <span className="text-slate-500">真实校友分享</span>
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"

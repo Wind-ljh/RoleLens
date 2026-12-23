@@ -42,6 +42,12 @@
     color: #0f172a;
   }
 
+  /* Zero-specificity keyboard focus fallback for raw buttons/links; shadcn components keep their own ring */
+  :where(button, a[href], [role="button"], [role="checkbox"], [role="tab"]):focus-visible {
+    outline: 2px solid #00c383;
+    outline-offset: 2px;
+  }
+
   /* Prevent iOS WeChat/Xiaohongshu WebView from auto-zooming on input focus */
   @media (max-width: 767px) {
     input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),

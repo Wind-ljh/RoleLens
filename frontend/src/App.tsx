@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
   BrowserRouter,
   Navigate,
@@ -31,23 +31,47 @@ import { ToastProvider } from "@/components/ui/toast";
 import { AppLayout } from "@/components/AppLayout";
 import { OnboardingFlow } from "@/components/OnboardingFlow";
 import { AuthPage } from "@/pages/AuthPage";
-import { JobFeedPage } from "@/pages/JobFeedPage";
-import { ResumeProfilePage } from "@/pages/ResumeProfilePage";
-import { InterviewHubPage } from "@/pages/InterviewHubPage";
-import { FavoritesPage } from "@/pages/FavoritesPage";
-import { AdminDashboardPage } from "@/pages/AdminDashboardPage";
-import { AdminReviewPage } from "@/pages/AdminReviewPage";
+import { Skeleton } from "@/components/ui/skeleton";
 import { usePageViewTracker } from "@/hooks/usePageViewTracker";
-import { MatchEvidenceDrawer } from "@/components/MatchEvidenceDrawer";
-import { CompanyDetailDrawer } from "@/components/CompanyDetailDrawer";
-import { CopilotDrawer, type CopilotContext } from "@/components/CopilotDrawer";
+import type { CopilotContext } from "@/components/CopilotDrawer";
 import { SubmitQuestionModal } from "@/components/SubmitQuestionModal";
 import { FeedbackModal } from "@/components/FeedbackModal";
 import { NewUserGuideModal } from "@/components/NewUserGuideModal";
 import { CreditsInfoDialog } from "@/components/CreditsInfoDialog";
 import { InsufficientCreditsModal } from "@/components/InsufficientCreditsModal";
 
-type AuthStatus = "loading" | "authenticated" | "unauthenticated";
+const JobFeedPage = lazy(() => import("@/pages/JobFeedPage").then(m => ({ default: m.JobFeedPage })));
+const ResumeProfilePage = lazy(() => import("@/pages/ResumeProfilePage").then(m => ({ default: m.ResumeProfilePage })));
+const InterviewHubPage = lazy(() => import("@/pages/InterviewHubPage").then(m => ({ default: m.InterviewHubPage })));
+const FavoritesPage = lazy(() => import("@/pages/FavoritesPage").then(m => ({ default: m.FavoritesPage })));
+const AdminDashboardPage = lazy(() => import("@/pages/AdminDashboardPage").then(m => ({ default: m.AdminDashboardPage })));
+const AdminReviewPage = lazy(() => import("@/pages/AdminReviewPage").then(m => ({ default: m.AdminReviewPage })));
+const MatchEvidenceDrawer = lazy(() => import("@/components/MatchEvidenceDrawer").then(m => ({ default: m.MatchEvidenceDrawer })));
+const CompanyDetailDrawer = lazy(() => import("@/components/CompanyDetailDrawer").then(m => ({ default: m.CompanyDetailDrawer })));
+const CopilotDrawer = lazy(() => import("@/components/CopilotDrawer").then(m => ({ default: m.CopilotDrawer })));
+
+type AuthStatus = "loading" | "authenticated" | "unauthenticated" | "unavailable";
+
+function ReloadNotice() {
+  return (
+    <div role="alert" className="min-h-[100dvh] flex flex-col items-center justify-center gap-4 bg-canvas p-6 text-sm text-slate-700">
+      暂时无法加载页面，请检查网络后重试。
+      <button className="rounded-full bg-ink-900 px-5 py-2.5 font-semibold text-white" onClick={() => window.location.reload()}>重新加载</button>
+    </div>
+  );
+}
+
+class PageBoundary extends Component<{ children: React.ReactNode }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    return this.state.failed ? <ReloadNotice /> : this.props.children;
+  }
+}
 
 function JobPilotShell() {
   const navigate = useNavigate();
@@ -148,16 +172,19 @@ function JobPilotShell() {
     });
   }, []);
 
+  const applyResumes = useCallback((items: ResumeSummary[]) => {
+    setResumes(items);
+    setActiveResumeId((items.find((r) => r.is_active) ?? items[0])?.id ?? null);
+  }, []);
+
   const refreshResumes = useCallback(async () => {
     try {
       const res = await api.listResumes();
-      setResumes(res.items);
-      const act = res.items.find((r) => r.is_active) ?? res.items[0] ?? null;
-      setActiveResumeId(act ? act.id : null);
+      applyResumes(res.items);
     } catch {
-      // Leave clean state when offline or empty
+      // Keep the last known versions while offline.
     }
-  }, []);
+  }, [applyResumes]);
 
   // Register global 401 handler
   useEffect(() => {
@@ -173,34 +200,32 @@ function JobPilotShell() {
   useEffect(() => {
     let cancelled = false;
     async function bootstrap() {
-      let token = loadAuthToken();
-      if (!token) {
-        const refreshed = await api.refresh();
-        if (cancelled) return;
-        if (!refreshed) {
-          setAuthStatus("unauthenticated");
-          return;
-        }
-        token = refreshed.access_token;
-      }
+      const hadToken = Boolean(loadAuthToken());
       try {
-        const [me, prof] = await Promise.all([api.authMe(), api.getProfile()]);
+        if (!hadToken) {
+          const refreshed = await api.refresh();
+          if (cancelled) return;
+          if (!refreshed) {
+            setAuthStatus("unauthenticated");
+            return;
+          }
+        }
+        const [me, prof, list] = await Promise.all([api.authMe(), api.getProfile(), api.listResumes()]);
         if (cancelled) return;
         setAuthUser(me);
         setProfile(prof);
-        await refreshResumes();
-        if (!cancelled) setAuthStatus("authenticated");
+        applyResumes(list.items);
+        setAuthStatus("authenticated");
       } catch {
         if (cancelled) return;
-        resetAllAccountState(null);
-        setAuthStatus("unauthenticated");
+        setAuthStatus(loadAuthToken() ? "unavailable" : "unauthenticated");
       }
     }
     void bootstrap();
     return () => {
       cancelled = true;
     };
-  }, [refreshResumes, resetAllAccountState]);
+  }, [applyResumes]);
 
   const handleAuthenticated = useCallback(
     async (res: AuthTokenResponse) => {
@@ -459,6 +484,8 @@ function JobPilotShell() {
     };
   }, [isAuthenticated, isAdmin]);
 
+  if (authStatus === "unavailable") return <ReloadNotice />;
+
   if (authStatus === "loading") {
     return (
       <div className="min-h-[100dvh] bg-[#F3F8F6] flex items-center justify-center">
@@ -494,7 +521,15 @@ function JobPilotShell() {
         onOpenCreditsInfo={() => setCreditsInfoOpen(true)}
         onLogout={handleLogout}
       >
-        {node}
+        <Suspense fallback={
+          <div role="status" aria-label="正在加载页面" className="space-y-4 p-4 md:p-6">
+            <Skeleton className="h-7 w-40 rounded-lg" />
+            <Skeleton className="h-28 rounded-2xl" />
+            <Skeleton className="h-28 rounded-2xl" />
+          </div>
+        }>
+          {node}
+        </Suspense>
       </AppLayout>
     );
   };
@@ -686,7 +721,8 @@ function JobPilotShell() {
       {/* Floating Glass Drawers & Centered Modals */}
       {isAuthenticated && (
         <>
-          <MatchEvidenceDrawer
+          <Suspense fallback={<div role="status" className="fixed top-4 left-1/2 -translate-x-1/2 z-[100] rounded-full bg-ink-900 px-4 py-2 text-xs text-white shadow-lg">正在加载…</div>}>
+          {evidenceJobId && <MatchEvidenceDrawer
             open={evidenceOpen}
             jobId={evidenceJobId}
             resumeId={evidenceResumeId}
@@ -696,18 +732,18 @@ function JobPilotShell() {
             onClose={() => setEvidenceOpen(false)}
             onOpenCompany={handleOpenCompany}
             onAskCopilot={handleAskCopilot}
-          />
+          />}
 
-          <CompanyDetailDrawer
+          {companyTarget && <CompanyDetailDrawer
             open={companyOpen}
             companyName={companyTarget}
             onClose={() => setCompanyOpen(false)}
             onOpenJob={(jobId) => handleOpenEvidence(jobId, activeResumeId, false)}
             onGoToInterviews={handleGoToInterviews}
             onShareQuestion={handleOpenShareQuestion}
-          />
+          />}
 
-          <CopilotDrawer
+          {copilotContext.triggerKey && <CopilotDrawer
             key={`copilot-${accountSessionKey}`}
             open={copilotOpen}
             context={copilotContext}
@@ -722,7 +758,8 @@ function JobPilotShell() {
             onOpenFeedback={() => setFeedbackOpen(true)}
             onOpenCreditsInfo={() => setCreditsInfoOpen(true)}
             onInsufficientCredits={() => setInsufficientCreditsOpen(true)}
-          />
+          />}
+          </Suspense>
 
           <SubmitQuestionModal
             open={submitQOpen}
@@ -771,7 +808,9 @@ export default function App() {
     <MotionConfig reducedMotion="user">
       <BrowserRouter>
         <ToastProvider>
-          <JobPilotShell />
+          <PageBoundary>
+            <JobPilotShell />
+          </PageBoundary>
         </ToastProvider>
       </BrowserRouter>
     </MotionConfig>

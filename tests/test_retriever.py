@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
+from threading import get_ident
 
 import numpy as np
 import pytest
@@ -14,6 +15,7 @@ from backend.app.services.retriever import (
     InMemoryDenseRetriever,
     RankedDoc,
     TechAwareTokenizer,
+    embed_single_text,
     reciprocal_rank_fusion,
 )
 
@@ -110,6 +112,27 @@ class _FakeEmbeddingProvider:
                 vec[10] = 1.0
             out.append(vec.tolist())
         return out
+
+
+@pytest.mark.asyncio
+async def test_embedding_runs_off_loop_and_preserves_query_mode() -> None:
+    loop_thread = get_ident()
+
+    class Provider:
+        def embed_query(self, text: str) -> list[float]:
+            assert get_ident() != loop_thread
+            return [1.0]
+
+        def embed_texts(self, texts: Sequence[str]) -> list[list[float]]:
+            assert get_ident() != loop_thread
+            return [[2.0]]
+
+    provider = Provider()
+    assert await embed_single_text(provider, "query", as_query=True) == [1.0]
+    assert await embed_single_text(provider, "document") == [2.0]
+    fallback = _FakeEmbeddingProvider()
+    expected = fallback.embed_texts(["RAG"])[0]
+    assert await embed_single_text(fallback, "RAG", as_query=True) == expected
 
 
 @pytest.mark.asyncio

@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import re
+import threading
 import time
 import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 import numpy as np
-from sqlalchemy import func, select
+from sqlalchemy import func, inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from backend.app.core.config import get_settings
 from backend.app.models.job import Job, JobEmbedding, JobSource, JobSourceLink
@@ -37,7 +41,6 @@ from backend.app.services.apply_channels import extract_apply_channels
 from backend.app.services.freshness import (
     compute_staleness_fields,
     effective_published_at_expr,
-    resolve_effective_published_at,
     utc_cutoff_for_days,
 )
 from backend.app.services.pii_sanitizer import (
@@ -48,6 +51,7 @@ from backend.app.services.pii_sanitizer import (
     sanitize_resume_chunks,
 )
 from backend.app.services.rec_cache import (
+    BoundedTTLCache,
     CachedRecommendationPool,
     compute_profile_fingerprint,
     compute_resume_content_hash,
@@ -64,16 +68,77 @@ from backend.app.services.reranker import (
 )
 from backend.app.services.retriever import (
     BM25IndexManager,
+    BM25JobIndex,
     DEFAULT_BM25_CACHE_DIR,
     EmbeddingProvider,
     RankedDoc,
     TechAwareTokenizer,
+    embed_single_text,
     reciprocal_rank_fusion,
 )
 from worker.pipelines.dedup import normalize_city, normalize_cohort
 
 SCORING_MODEL_VERSION = "3.0.0"
 
+# Plain projections only: scoring threads must never touch an ORM instance or session.
+@dataclass(slots=True)
+class _ScoringSkill:
+    raw_skill_name: str
+    requirement_type: str | None
+    is_required: bool
+
+
+@dataclass(slots=True)
+class _ScoringJob:
+    id: uuid.UUID
+    title: str
+    company_name: str | None
+    city: str | None
+    category: str | None
+    salary_raw: str | None
+    salary_min: int | None
+    salary_max: int | None
+    degree_requirement: str | None
+    graduation_cohort: str | None
+    updated_at: datetime
+    published_at: datetime | None
+    description_clean: str
+    hard_requirements: dict[str, Any] | None
+    job_skills: list[_ScoringSkill] = field(default_factory=list)
+    source_platforms: list[str] = field(default_factory=list)
+    description_chunks: list[dict[str, Any]] | None = None
+
+
+@dataclass(slots=True)
+class _ScoringUser:
+    education_level: str | None
+    graduation_cohort: str | None
+    available_months: int | None
+    expected_salary_min: int | None
+    target_cities: list[str]
+    target_categories: list[str]
+
+
+@dataclass(slots=True)
+class _ScoringResume:
+    major: str | None
+    graduation_cohort: str | None
+    parsed_profile: dict[str, Any]
+    outbound_text: str
+    tokens: set[str] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _FallbackPool(CachedRecommendationPool):
+    # Keep the same cache key, eviction bound and explicit invalidation as healthy pools.
+    retry_at: float = field(default_factory=lambda: time.monotonic() + 10.0)
+
+
+_JobInput = Job | _ScoringJob
+_UserInput = UserProfile | _ScoringUser
+_ResumeInput = Resume | _ScoringResume
+_JOB_TOKENS = BoundedTTLCache[tuple[set[str], set[str]]](maxsize=2500, ttl_seconds=1800)
+_TAXONOMY_LOCK = threading.Lock()
 _SHARED_TOKENIZER: TechAwareTokenizer | None = None
 _TAXONOMY_CACHE_MTIME: float | None = None
 _TAXONOMY_LAST_CHECK_MONO: float = 0.0
@@ -100,6 +165,11 @@ _GENERIC_BOILERPLATE_TOKENS: frozenset[str] = frozenset(
 
 
 def _ensure_taxonomy_cache() -> TechAwareTokenizer:
+    with _TAXONOMY_LOCK:
+        return _refresh_taxonomy_cache()
+
+
+def _refresh_taxonomy_cache() -> TechAwareTokenizer:
     global _SHARED_TOKENIZER, _TAXONOMY_CACHE_MTIME, _TAXONOMY_LAST_CHECK_MONO
     global _CATEGORY_KEYWORDS_CACHE, _SKILL_DOMAIN_MAP, _DOMAIN_ADJACENCY_MAP
     global _CATEGORY_ALIAS_TO_DOMAIN, _CATEGORY_CODE_TO_ALIASES
@@ -217,9 +287,15 @@ def _map_text_to_domain(text: str | None) -> str | None:
     return None
 
 
+def _resume_outbound(resume: _ResumeInput) -> str:
+    if isinstance(resume, _ScoringResume):
+        return resume.outbound_text
+    return build_outbound_resume_text(resume.resume_chunks or [])
+
+
 def _infer_user_domains(
-    user: UserProfile,
-    resume: Resume,
+    user: _UserInput,
+    resume: _ResumeInput,
     user_skills_lower: set[str],
 ) -> dict[str, float]:
     """Symmetrically infer user's target/background domains across all 10 major directions."""
@@ -253,7 +329,7 @@ def _infer_user_domains(
 
     # 4. Light keyword fallback on outbound resume text when explicit signals are sparse
     if not any(d != "general_management" for d in weights):
-        resume_text = build_outbound_resume_text(resume.resume_chunks or [])[:1200].lower()
+        resume_text = _resume_outbound(resume)[:1200].lower()
         if resume_text:
             for cat in _CATEGORY_KEYWORDS_CACHE:
                 dom = str(cat.get("domain") or cat.get("code") or "").strip().lower()
@@ -270,7 +346,7 @@ def _infer_user_domains(
     return weights
 
 
-def _job_static_cache_key(job: Job) -> tuple[str, str, float | None] | None:
+def _job_static_cache_key(job: _JobInput) -> tuple[str, str, float | None] | None:
     if job.id is None:
         return None
     upd = job.updated_at.isoformat() if job.updated_at is not None else "none"
@@ -278,8 +354,8 @@ def _job_static_cache_key(job: Job) -> tuple[str, str, float | None] | None:
 
 
 def _infer_job_domains(
-    job: Job,
-    job_skills: list[JobSkill],
+    job: _JobInput,
+    job_skills: Sequence[JobSkill | _ScoringSkill],
 ) -> dict[str, float]:
     """Symmetrically infer a job's domain(s) from category, title, skills, and description."""
     _ensure_taxonomy_cache()
@@ -418,9 +494,30 @@ def _is_postgres_session(db: AsyncSession) -> bool:
         return False
 
 
+def _meaningful_tokens(text: str) -> set[str]:
+    tokens: set[str] = set()
+    for token in _get_shared_tokenizer().tokenize(text):
+        low = token.lower().strip()
+        if not low or low in _GENERIC_BOILERPLATE_TOKENS:
+            continue
+        if len(low) >= 2 or (low.isascii() and low.isalpha()):
+            tokens.add(low)
+    return tokens
+
+
+def _resume_tokens(resume: _ResumeInput) -> set[str] | None:
+    parts = [_resume_outbound(resume)]
+    skills = (resume.parsed_profile or {}).get("extracted_skills") or []
+    if isinstance(skills, list) and skills:
+        parts.append(" ".join(str(s) for s in skills if s))
+    text = "\n".join(parts).strip()
+    # A missing document and a document containing only boilerplate score differently.
+    return _meaningful_tokens(text) if text else None
+
+
 def _compute_semantic_score(
-    job: Job,
-    resume: Resume,
+    job: _JobInput,
+    resume: _ResumeInput,
     *,
     query_vec: np.ndarray | None = None,
     precomputed_cosine: float | None = None,
@@ -430,13 +527,12 @@ def _compute_semantic_score(
     active_embedding_model: str | None = None,
 ) -> float:
     """Deterministic single-source semantic & domain similarity score in [0.0, 1.0]."""
-    tok = _get_shared_tokenizer()
     target_model = active_embedding_model or ""
 
     if precomputed_cosine is not None and precomputed_cosine > 0.0:
         return _calibrate_embedding_cosine(precomputed_cosine, model_name=target_model)
 
-    if not skip_orm_embeddings:
+    if not skip_orm_embeddings and isinstance(job, Job) and isinstance(resume, Resume):
         q_vec = query_vec
         if q_vec is None:
             r_embs = list(resume.embeddings or [])
@@ -458,33 +554,24 @@ def _compute_semantic_score(
             if sims:
                 return _calibrate_embedding_cosine(max(sims), model_name=target_model)
 
-    resume_parts: list[str] = []
-    outbound_text = build_outbound_resume_text(resume.resume_chunks or [])
-    if outbound_text:
-        resume_parts.append(outbound_text)
-    extracted_skills = (resume.parsed_profile or {}).get("extracted_skills") or []
-    if isinstance(extracted_skills, list) and extracted_skills:
-        resume_parts.append(" ".join(str(s) for s in extracted_skills if s))
-    resume_text = "\n".join(resume_parts).strip()
-    job_title = (job.title or "").strip()
-    job_text = f"{job_title}\n{job.description_clean or ''}".strip()
-
-    if not resume_text or not job_text:
+    r_set = resume.tokens if isinstance(resume, _ScoringResume) else _resume_tokens(resume)
+    if r_set is None:
         return 0.25
 
-    def _meaningful_tokens(txt: str) -> set[str]:
-        out: set[str] = set()
-        for t in tok.tokenize(txt):
-            low = t.lower().strip()
-            if not low or low in _GENERIC_BOILERPLATE_TOKENS:
-                continue
-            if len(low) >= 2 or (low.isascii() and low.isalpha()):
-                out.add(low)
-        return out
-
-    r_set = _meaningful_tokens(resume_text)
-    j_set = _meaningful_tokens(job_text)
-    t_set = _meaningful_tokens(job_title)
+    # Include text identity too: edits in the same timestamp tick must not reuse old tokens.
+    key = (_job_static_cache_key(job), hash(job.title), hash(job.description_clean))
+    cached = _JOB_TOKENS.get(key) if job.id is not None else None
+    if cached is None:
+        title = (job.title or "").strip()
+        text = f"{title}\n{job.description_clean or ''}".strip()
+        if not text:
+            return 0.25
+        j_set = _meaningful_tokens(text)
+        t_set = _meaningful_tokens(title) if title != text else j_set
+        if job.id is not None and len(j_set) <= 512:
+            _JOB_TOKENS.set(key, (j_set, t_set))
+    else:
+        j_set, t_set = cached
     if not r_set or not j_set:
         return 0.22
 
@@ -494,7 +581,7 @@ def _compute_semantic_score(
 
     denom_cov = max(4, min(len(r_set), len(j_set), 18))
     coverage = min(1.0, overlap / denom_cov)
-    jaccard = overlap / max(1, len(r_set | j_set))
+    jaccard = overlap / max(1, len(r_set) + len(j_set) - overlap)
     title_bonus = min(0.18, title_overlap * 0.09)
 
     # Symmetric role bonus: awarded whenever user & job share the same major domain
@@ -533,9 +620,9 @@ def _resolve_cross_domain_cap(
 
 def compute_job_match_breakdown(
     *,
-    job: Job,
-    resume: Resume,
-    user: UserProfile,
+    job: _JobInput,
+    resume: _ResumeInput,
+    user: _UserInput,
     query_vec: np.ndarray | None = None,
     precomputed_cosine: float | None = None,
     user_skills_lower: set[str] | None = None,
@@ -555,7 +642,7 @@ def compute_job_match_breakdown(
         if user_domains is not None
         else _infer_user_domains(user, resume, eff_user_skills)
     )
-    job_domains = _infer_job_domains(job, list(job.job_skills or []))
+    job_domains = _infer_job_domains(job, job.job_skills or [])
     domain_relation, u_strength, j_strength = _evaluate_domain_alignment(
         eff_user_domains, job_domains
     )
@@ -685,7 +772,7 @@ def _normalize_rerank_scores(raw_scores: dict[str, float]) -> dict[str, float]:
     return _normalize_scores_to_unit(raw_scores)
 
 
-def _extract_user_skill_set(resume: Resume) -> set[str]:
+def _extract_user_skill_set(resume: _ResumeInput) -> set[str]:
     alias_map, _ = load_skill_alias_map()
     skills_found: set[str] = set()
 
@@ -695,20 +782,20 @@ def _extract_user_skill_set(resume: Resume) -> set[str]:
             canonical = alias_map.get(sk.strip().lower(), sk.strip())
             skills_found.add(canonical.lower())
 
-    outbound_text = build_outbound_resume_text(resume.resume_chunks or [])
+    outbound_text = _resume_outbound(resume)
     for sk in extract_resume_skills(outbound_text):
         skills_found.add(sk.lower())
     return skills_found
 
 
 def _compute_skill_match(
-    job: Job,
+    job: _JobInput,
     user_skills_lower: set[str],
     *,
     domain_relation: str = "unknown",
 ) -> tuple[float, list[str], list[str], list[str]]:
     alias_map, _ = load_skill_alias_map()
-    job_skills: list[JobSkill] = list(job.job_skills or [])
+    job_skills = job.job_skills or []
 
     if not job_skills:
         cache_key = _job_static_cache_key(job)
@@ -779,7 +866,7 @@ def _compute_skill_match(
 
 
 def _infer_direction_preference_score(
-    job: Job,
+    job: _JobInput,
     target_cats: list[str],
     user_skills_lower: set[str],
     *,
@@ -816,8 +903,8 @@ def _infer_direction_preference_score(
 
 
 def _compute_preference_score(
-    job: Job,
-    user: UserProfile,
+    job: _JobInput,
+    user: _UserInput,
     *,
     user_skills_lower: set[str] | None = None,
     domain_relation: str = "unknown",
@@ -872,10 +959,21 @@ def _compute_preference_score(
     return round(sum(sub_scores) / len(sub_scores), 4)
 
 
+def _parse_months(raw: Any) -> int | None:
+    if isinstance(raw, str) and raw.strip().isdecimal():
+        try:
+            return int(raw)
+        except ValueError:  # Oversized integer literal.
+            return None
+    if isinstance(raw, float) and raw.is_integer():
+        raw = int(raw)
+    return raw if type(raw) is int and raw >= 0 else None
+
+
 def _evaluate_hard_gates(
-    job: Job,
-    user: UserProfile,
-    resume: Resume,
+    job: _JobInput,
+    user: _UserInput,
+    resume: _ResumeInput,
 ) -> tuple[GateStatus, list[GateCheckItem], list[str]]:
     """Three-state hard qualification gate (`pass / fail / unknown`).
 
@@ -884,8 +982,10 @@ def _evaluate_hard_gates(
       AND the user explicitly fails to meet it may a dimension be marked `"fail"`.
     - Anything with `needs_review`, `unverified`, or missing JD/user evidence is `"unknown"`.
     """
-    extracted = job.extracted_payload or {}
-    hr = extracted.get("hard_requirements") or {}
+    hr = (
+        job.hard_requirements if isinstance(job, _ScoringJob)
+        else (job.extracted_payload or {}).get("hard_requirements")
+    ) or {}
     checks: list[GateCheckItem] = []
     unknown_reasons: list[str] = []
 
@@ -1057,20 +1157,24 @@ def _evaluate_hard_gates(
             )
         )
     else:
-        if user.available_months is None:
-            reason = "用户可实习月数未填写，待核验"
+        required_months = _parse_months(months_raw)
+        if required_months is None or user.available_months is None:
+            reason = (
+                "JD 最低实习月数格式无效，待核验"
+                if required_months is None else "用户可实习月数未填写，待核验"
+            )
             unknown_reasons.append(reason)
             checks.append(
                 GateCheckItem(
                     dimension="min_internship_months",
                     status="unknown",
                     job_requirement=str(months_raw),
-                    user_value=None,
+                    user_value=str(user.available_months) if user.available_months is not None else None,
                     verification_status="verified",
                     reason=reason,
                 )
             )
-        elif user.available_months >= int(months_raw):
+        elif user.available_months >= required_months:
             checks.append(
                 GateCheckItem(
                     dimension="min_internship_months",
@@ -1104,6 +1208,111 @@ def _evaluate_hard_gates(
         overall = "pass"
 
     return overall, checks, unknown_reasons
+
+
+def _hybrid_recall(
+    index: BM25JobIndex | None,
+    query_text: str,
+    jobs: dict[str, _ScoringJob],
+    dense_rows: list[tuple[str, Any]],
+    *,
+    query_vec: np.ndarray | None,
+) -> tuple[dict[str, float], dict[str, float]]:
+    """Search a snapshot of the global index; preserve global BM25 ranks after filtering."""
+    bm25_raw = index.search(query_text, top_k=max(len(jobs), 50)) if index and query_text else []
+    bm25_hits = [
+        RankedDoc(doc_id=h.doc_id, score=h.score, rank=i + 1)
+        for i, h in enumerate(bm25_raw) if h.doc_id in jobs
+    ]
+    dense: dict[str, float] = {}
+    for jid, value in dense_rows:
+        if jid not in jobs:
+            continue
+        # PostgreSQL returns cosine similarity; the offline adapter returns raw vectors.
+        sim = (
+            _cosine_similarity(query_vec, _parse_vector(value)) if query_vec is not None
+            else max(0.0, min(1.0, float(value or 0.0)))
+        )
+        if sim > dense.get(jid, 0.0):
+            dense[jid] = sim
+    dense_hits = [
+        RankedDoc(doc_id=jid, score=sim, rank=i + 1)
+        for i, (jid, sim) in enumerate(sorted(dense.items(), key=lambda x: -x[1]))
+    ]
+    hits = reciprocal_rank_fusion(bm25_hits, dense_hits, k=60, top_k=len(jobs))
+    # Dict order is the rerank order, including zero-recall jobs in SQL order.
+    rrf = {h.doc_id: h.rrf_score for h in hits}
+    for jid in jobs:
+        rrf.setdefault(jid, 0.0)
+    return dense, rrf
+
+
+def _score_candidates(
+    jobs: dict[str, _ScoringJob],
+    *,
+    user: _ScoringUser,
+    resume: _ScoringResume,
+    dense_sim_map: dict[str, float],
+    rrf_map: dict[str, float],
+    reranked: dict[str, float],
+    active_embedding_model: str,
+) -> tuple[list[RecommendationItem], list[RecommendationItem]]:
+    tiebreak = _normalize_scores_to_unit(rrf_map)
+    tiebreak.update(_normalize_rerank_scores(reranked))
+    if len(dense_sim_map) < len(jobs):
+        resume.tokens = _resume_tokens(resume)
+    user_skills = _extract_user_skill_set(resume)
+    domains = _infer_user_domains(user, resume, user_skills)
+    cities = [normalize_city(c) for c in user.target_cities if c]
+    categories = [str(c).strip().lower() for c in user.target_categories if c]
+    pairs = [(c, _map_text_to_domain(c)) for c in categories]
+
+    primary: list[RecommendationItem] = []
+    gated: list[RecommendationItem] = []
+    for jid, job in jobs.items():
+        breakdown, matched, missing_req, missing_pref = compute_job_match_breakdown(
+            job=job,
+            resume=resume,
+            user=user,
+            precomputed_cosine=dense_sim_map.get(jid),
+            user_skills_lower=user_skills,
+            user_domains=domains,
+            target_cities_norm=cities,
+            target_cat_pairs=pairs,
+            skip_orm_embeddings=True,
+            active_embedding_model=active_embedding_model,
+        )
+        status, checks, reasons = _evaluate_hard_gates(job, user, resume)
+        pub_utc, days_since, is_stale = compute_staleness_fields(job.published_at)
+        item = RecommendationItem(
+            job_id=job.id,
+            title=job.title,
+            company_name=job.company_name,
+            city=job.city,
+            category=job.category,
+            salary_raw=job.salary_raw,
+            source_platforms=job.source_platforms,
+            published_at=pub_utc,
+            days_since_published=days_since,
+            is_potentially_stale=is_stale,
+            match_score=breakdown.match_score,
+            score_breakdown=breakdown,
+            gate_status=status,
+            gate_checks=checks,
+            unknown_reasons=reasons,
+            matched_skills=matched,
+            missing_required_skills=missing_req,
+            missing_preferred_skills=missing_pref,
+        )
+        (gated if status == "fail" else primary).append(item)
+
+    def sort_key(item: RecommendationItem) -> tuple[float, float, str]:
+        jid = str(item.job_id)
+        return -item.match_score, -tiebreak[jid], jid
+
+    primary.sort(key=sort_key)
+    gated.sort(key=sort_key)
+    return primary, gated
 
 
 class RecommendationService:
@@ -1140,7 +1349,8 @@ class RecommendationService:
         )
 
         # Compute deterministic cache key inputs BEFORE invoking any external APIs
-        query_text = build_outbound_resume_text(resume.resume_chunks or [])
+        outbound_text = _resume_outbound(resume)
+        query_text = outbound_text
         if not query_text:
             query_text = f"{resume.major or ''} {resume.graduation_cohort or ''}".strip()
         resume_content_hash = compute_resume_content_hash(resume.file_hash, query_text)
@@ -1155,13 +1365,22 @@ class RecommendationService:
         ).one()
         corpus_version = f"{int(corpus_row[0] or 0)}:{corpus_row[1].isoformat() if corpus_row[1] else 'none'}"
 
+        _ensure_taxonomy_cache()
+        reranker_limit = max(1, int(settings.reranker_candidate_limit))
+        extracted_skills = (resume.parsed_profile or {}).get("extracted_skills") or []
+        # Scoring inputs can change without changing the outbound embedding text.
+        resume_features = json.dumps([resume.major, resume.graduation_cohort, extracted_skills])
+        resume_key = (resume.id, resume_content_hash, compute_resume_content_hash(None, resume_features))
         rec_cache = get_rec_result_cache()
         rec_cache_key = (
             str(user.id),
-            resume_content_hash,
+            resume_key,
             profile_fp,
             active_embedding_model,
             active_reranker_model,
+            self.safe_reranker.cache_key,
+            reranker_limit,
+            _TAXONOMY_CACHE_MTIME,
             (req.city or "").strip().lower(),
             (req.category or "").strip().lower(),
             (req.source_platform or "").strip().lower(),
@@ -1170,6 +1389,8 @@ class RecommendationService:
             corpus_version,
         )
         cached_pool = rec_cache.get(rec_cache_key)
+        if isinstance(cached_pool, _FallbackPool) and time.monotonic() >= cached_pool.retry_at:
+            cached_pool = None
         if cached_pool is not None:
             session_id = uuid.uuid4()
             full_primary_len = len(cached_pool.primary_items)
@@ -1210,7 +1431,14 @@ class RecommendationService:
             # Stage 1: SQL Filtering (NO ORM hydration of 2,020 JobEmbedding blobs)
             # ------------------------------------------------------------------
             t1 = time.perf_counter()
-            stmt = select(Job).where(Job.is_active.is_(True))
+            eff_pub_expr = effective_published_at_expr().label("published_at")
+            stmt = select(
+                Job.id, Job.title, Job.company_name, Job.city, Job.category,
+                Job.salary_raw, Job.salary_min, Job.salary_max, Job.degree_requirement,
+                Job.graduation_cohort, Job.updated_at, Job.description_clean,
+                Job.extracted_payload["hard_requirements"].label("hard_requirements"),
+                eff_pub_expr,
+            ).where(Job.is_active.is_(True))
             if req.city and req.city.strip():
                 stmt = stmt.where(Job.city.ilike(f"%{req.city.strip()}%"))
             if req.category and req.category.strip():
@@ -1230,76 +1458,85 @@ class RecommendationService:
                 )
                 stmt = stmt.where(exists_subq)
 
-            eff_pub_expr = effective_published_at_expr()
             if req.published_within_days is not None:
-                cutoff_utc = utc_cutoff_for_days(req.published_within_days)
-                stmt = stmt.where(eff_pub_expr.is_not(None), eff_pub_expr >= cutoff_utc)
+                stmt = stmt.where(eff_pub_expr >= utc_cutoff_for_days(req.published_within_days))
 
-            stmt = (
-                stmt.options(
-                    selectinload(Job.source_links).selectinload(JobSourceLink.source),
-                    selectinload(Job.job_skills),
-                )
-                .order_by(eff_pub_expr.desc().nullslast(), Job.created_at.desc())
+            rows = await self.db.execute(
+                stmt.order_by(eff_pub_expr.desc().nullslast(), Job.created_at.desc())
             )
-            candidate_jobs = list((await self.db.execute(stmt)).scalars().all())
-            stage_timing["sql_filter_ms"] = int((time.perf_counter() - t1) * 1000)
-
-            if not candidate_jobs:
+            job_by_id = {str(row["id"]): _ScoringJob(**row) for row in rows.mappings()}
+            if not job_by_id:
+                stage_timing["sql_filter_ms"] = int((time.perf_counter() - t1) * 1000)
                 return None
 
-            job_by_id: dict[str, Job] = {str(j.id): j for j in candidate_jobs}
             is_pg = _is_postgres_session(self.db)
+            # Avoid oversized bind lists without ever truncating the candidate set.
+            candidate_ids = (
+                [job.id for job in job_by_id.values()]
+                if len(job_by_id) <= (10000 if is_pg else 900)
+                else stmt.with_only_columns(Job.id)
+            )
+            skills = await self.db.execute(
+                select(JobSkill.job_id, JobSkill.raw_skill_name, JobSkill.requirement_type, JobSkill.is_required)
+                .where(JobSkill.job_id.in_(candidate_ids))
+            )
+            for job_id, name, req_type, required in skills:
+                job = job_by_id.get(str(job_id))
+                if job is not None:
+                    job.job_skills.append(_ScoringSkill(name, req_type, required))
+            sources = await self.db.execute(
+                select(JobSourceLink.job_id, JobSource.source_platform)
+                .join(JobSource, JobSource.id == JobSourceLink.source_id)
+                .where(JobSourceLink.job_id.in_(candidate_ids))
+            )
+            for job_id, platform in sources:
+                job = job_by_id.get(str(job_id))
+                if job is not None and platform not in job.source_platforms:
+                    job.source_platforms.append(platform)
+            stage_timing["sql_filter_ms"] = int((time.perf_counter() - t1) * 1000)
 
             # ------------------------------------------------------------------
             # Stage 2: Dual-Channel Hybrid Recall (BM25 + lightweight 1024-d Vector) + RRF(k=60)
             # ------------------------------------------------------------------
             t2 = time.perf_counter()
 
-            # Always ensure global active-corpus BM25 matches corpus_version
-            # (NEVER build from a category/city-filtered subset!)
-            bm25_cache_dir = DEFAULT_BM25_CACHE_DIR if is_pg else None
-            await self.bm25_manager.ensure_fresh(
-                self.db,
-                corpus_version=corpus_version,
-                cache_dir=bm25_cache_dir,
-            )
-
-            bm25_raw = (
-                self.bm25_manager.current_index.search(
-                    query_text, top_k=max(len(candidate_jobs), 50)
+            # Only search a fresh global index (never build from a filtered subset).
+            index = None
+            if query_text:
+                await self.bm25_manager.ensure_fresh(
+                    self.db,
+                    corpus_version=corpus_version,
+                    cache_dir=DEFAULT_BM25_CACHE_DIR if is_pg else None,
                 )
-                if self.bm25_manager.current_index is not None
-                else []
-            )
-            bm25_filtered = [
-                RankedDoc(doc_id=h.doc_id, score=h.score, rank=idx + 1)
-                for idx, h in enumerate(bm25_raw)
-                if h.doc_id in job_by_id
-            ]
+                index = self.bm25_manager.current_index
 
             # Layer 1 cache: resolve 1024-d resume query vector strictly within active_embedding_model space
             qvec_cache = get_query_vector_cache()
-            qvec_key = (resume_content_hash, active_embedding_model)
+            qvec_key = (resume_key, active_embedding_model)
             query_vec: np.ndarray | None = qvec_cache.get(qvec_key)
             if query_vec is None:
-                resume_emb_row = (
-                    await self.db.execute(
-                        select(ResumeEmbedding).where(
-                            ResumeEmbedding.resume_id == resume.id,
-                            ResumeEmbedding.model_name == active_embedding_model,
-                        )
+                if "embeddings" not in inspect(resume).unloaded:
+                    stored_vec = next(
+                        (e.embedding for e in resume.embeddings if e.model_name == active_embedding_model),
+                        None,
                     )
-                ).scalars().first()
-                if resume_emb_row is not None:
-                    query_vec = _parse_vector(resume_emb_row.embedding)
+                else:
+                    stored_vec = (
+                        await self.db.execute(
+                            select(ResumeEmbedding.embedding).where(
+                                ResumeEmbedding.resume_id == resume.id,
+                                ResumeEmbedding.model_name == active_embedding_model,
+                            ).limit(1)
+                        )
+                    ).scalar_one_or_none()
+                if stored_vec is not None:
+                    query_vec = _parse_vector(stored_vec)
                     if query_vec is not None:
                         qvec_cache.set(qvec_key, query_vec)
                 elif self.embedding_provider is not None and query_text:
-                    if hasattr(self.embedding_provider, "embed_query"):
-                        raw_vec = self.embedding_provider.embed_query(query_text)
-                    else:
-                        raw_vec = self.embedding_provider.embed_texts([query_text])[0]
+                    raw_vec = await embed_single_text(
+                        self.embedding_provider, query_text, as_query=True
+                    )
                     query_vec = _parse_vector(raw_vec)
                     if query_vec is not None:
                         qvec_cache.set(qvec_key, query_vec)
@@ -1314,58 +1551,24 @@ class RecommendationService:
                         )
 
             # Lightweight dense similarity (zero JobEmbedding ORM hydration)
-            dense_sim_map: dict[str, float] = {}
+            dense_rows = []
             if query_vec is not None:
-                if is_pg:
-                    dist_expr = JobEmbedding.embedding.cosine_distance(query_vec.tolist())
-                    sim_rows = (
-                        await self.db.execute(
-                            select(JobEmbedding.job_id, (1.0 - dist_expr).label("sim")).where(
-                                JobEmbedding.model_name == active_embedding_model
-                            )
-                        )
-                    ).all()
-                    for jid_raw, sim_val in sim_rows:
-                        jid_str = str(jid_raw)
-                        if jid_str not in job_by_id:
-                            continue
-                        sim = max(0.0, min(1.0, float(sim_val or 0.0)))
-                        if sim > dense_sim_map.get(jid_str, 0.0):
-                            dense_sim_map[jid_str] = sim
-                else:
-                    emb_rows = (
-                        await self.db.execute(
-                            select(JobEmbedding.job_id, JobEmbedding.embedding).where(
-                                JobEmbedding.model_name == active_embedding_model
-                            )
-                        )
-                    ).all()
-                    for jid_raw, raw_emb in emb_rows:
-                        jid_str = str(jid_raw)
-                        if jid_str not in job_by_id:
-                            continue
-                        sim = _cosine_similarity(query_vec, _parse_vector(raw_emb))
-                        if sim > dense_sim_map.get(jid_str, 0.0):
-                            dense_sim_map[jid_str] = sim
+                value = (
+                    (1.0 - JobEmbedding.embedding.cosine_distance(query_vec.tolist())).label("sim")
+                    if is_pg else JobEmbedding.embedding
+                )
+                result = await self.db.execute(
+                    select(JobEmbedding.job_id, value).where(
+                        JobEmbedding.model_name == active_embedding_model,
+                        JobEmbedding.job_id.in_(candidate_ids),
+                    )
+                )
+                dense_rows = [(str(jid), val) for jid, val in result]
 
-            dense_scored = sorted(dense_sim_map.items(), key=lambda x: -x[1])
-            dense_hits = [
-                RankedDoc(doc_id=jid, score=sim, rank=idx + 1)
-                for idx, (jid, sim) in enumerate(dense_scored)
-            ]
-
-            rrf_hits = reciprocal_rank_fusion(
-                bm25_filtered,
-                dense_hits,
-                k=60,
-                top_k=len(candidate_jobs),
+            dense_sim_map, rrf_map = await asyncio.to_thread(
+                _hybrid_recall, index, query_text, job_by_id, dense_rows,
+                query_vec=None if is_pg else query_vec,
             )
-            rrf_map: dict[str, float] = {h.doc_id: h.rrf_score for h in rrf_hits}
-            ordered_ids = [h.doc_id for h in rrf_hits]
-            for jid in job_by_id:
-                if jid not in rrf_map:
-                    rrf_map[jid] = 0.0
-                    ordered_ids.append(jid)
 
             stage_timing["recall_rrf_ms"] = int((time.perf_counter() - t2) * 1000)
 
@@ -1374,122 +1577,56 @@ class RecommendationService:
             # (strictly capped at RERANKER_CANDIDATE_LIMIT, default 30)
             # ------------------------------------------------------------------
             t3 = time.perf_counter()
-            reranker_limit = max(1, int(get_settings().reranker_candidate_limit))
-            score_pool_ids = ordered_ids
-            rerank_pool_size = min(len(score_pool_ids), reranker_limit)
-            rerank_ids = score_pool_ids[:rerank_pool_size]
-            pool_docs = [
-                build_compact_reranker_doc(job_by_id[jid])
-                for jid in rerank_ids
-            ]
-
+            rerank_ids = list(rrf_map)[:reranker_limit] if self.safe_reranker.provider is not None else []
+            if rerank_ids:
+                chunks = await self.db.execute(
+                    select(Job.id, Job.description_chunks).where(
+                        Job.id.in_([job_by_id[jid].id for jid in rerank_ids])
+                    )
+                )
+                for job_id, job_chunks in chunks:
+                    job_by_id[str(job_id)].description_chunks = job_chunks
+            pool_docs = [build_compact_reranker_doc(job_by_id[jid]) for jid in rerank_ids]
             rerank_outcome = await self.safe_reranker.rerank_or_fallback(
-                query_text,
-                pool_docs,
-                top_n=rerank_pool_size,
+                query_text, pool_docs, top_n=len(pool_docs),
             )
             stage_timing["rerank_ms"] = int((time.perf_counter() - t3) * 1000)
 
-            rrf_norm = _normalize_scores_to_unit({jid: rrf_map[jid] for jid in score_pool_ids})
-            if rerank_outcome.reranker_used and rerank_outcome.scores:
-                raw_rerank = {
-                    rerank_ids[sc.index]: sc.relevance_score
-                    for sc in rerank_outcome.scores
-                    if 0 <= sc.index < len(rerank_ids)
-                }
-                semantic_norm = _normalize_rerank_scores(raw_rerank)
-                for jid in score_pool_ids:
-                    semantic_norm.setdefault(jid, rrf_norm.get(jid, 0.0))
-            else:
-                semantic_norm = rrf_norm
-
-            # ------------------------------------------------------------------
-            # Stage 4: Single-Source Fusion Scoring + 3-State Gate + Full Pool Cache
-            # (Hoist invariant resume/user computations ONCE outside loop!)
-            # ------------------------------------------------------------------
+            # Stage 4: score, gate and sort ALL candidates before slicing any page.
             t4 = time.perf_counter()
-            user_skills_lower = _extract_user_skill_set(resume)
-            user_domains = _infer_user_domains(user, resume, user_skills_lower)
-            target_cities_norm = [normalize_city(c) for c in (user.target_cities or []) if c]
-            target_cats_raw = [str(c).strip().lower() for c in (user.target_categories or []) if c]
-            target_cat_pairs = [(tc, _map_text_to_domain(tc)) for tc in target_cats_raw]
-
-            primary_items: list[RecommendationItem] = []
-            gated_out_items: list[RecommendationItem] = []
-            tiebreak_map: dict[str, float] = {}
-
-            for jid in score_pool_ids:
-                job = job_by_id[jid]
-                breakdown, matched_sk, miss_req, miss_pref = compute_job_match_breakdown(
-                    job=job,
-                    resume=resume,
-                    user=user,
-                    query_vec=query_vec,
-                    precomputed_cosine=dense_sim_map.get(jid),
-                    user_skills_lower=user_skills_lower,
-                    user_domains=user_domains,
-                    target_cities_norm=target_cities_norm,
-                    target_cat_pairs=target_cat_pairs,
-                    skip_orm_embeddings=True,
-                    active_embedding_model=active_embedding_model,
-                )
-                match_score = breakdown.match_score
-                tiebreak_map[jid] = semantic_norm.get(jid, 0.0)
-
-                gate_status, gate_checks, unknown_reasons = _evaluate_hard_gates(
-                    job, user, resume
-                )
-
-                platforms: list[str] = []
-                for lnk in job.source_links or []:
-                    if lnk.source and lnk.source.source_platform not in platforms:
-                        platforms.append(lnk.source.source_platform)
-
-                eff_pub = resolve_effective_published_at(job)
-                pub_utc, days_since, is_stale = compute_staleness_fields(eff_pub)
-
-                item = RecommendationItem(
-                    job_id=job.id,
-                    title=job.title,
-                    company_name=job.company_name,
-                    city=job.city,
-                    category=job.category,
-                    salary_raw=job.salary_raw,
-                    source_platforms=platforms,
-                    published_at=pub_utc,
-                    days_since_published=days_since,
-                    is_potentially_stale=is_stale,
-                    match_score=match_score,
-                    score_breakdown=breakdown,
-                    gate_status=gate_status,
-                    gate_checks=gate_checks,
-                    unknown_reasons=unknown_reasons,
-                    matched_skills=matched_sk,
-                    missing_required_skills=miss_req,
-                    missing_preferred_skills=miss_pref,
-                )
-                if gate_status == "fail":
-                    gated_out_items.append(item)
-                else:
-                    primary_items.append(item)
-
-            primary_items.sort(
-                key=lambda x: (-x.match_score, -tiebreak_map.get(str(x.job_id), 0.0), str(x.job_id))
+            primary_items, gated_out_items = await asyncio.to_thread(
+                _score_candidates,
+                job_by_id,
+                user=_ScoringUser(
+                    education_level=user.education_level,
+                    graduation_cohort=user.graduation_cohort,
+                    available_months=user.available_months,
+                    expected_salary_min=user.expected_salary_min,
+                    target_cities=list(user.target_cities or []),
+                    target_categories=list(user.target_categories or []),
+                ),
+                resume=_ScoringResume(
+                    major=resume.major,
+                    graduation_cohort=resume.graduation_cohort,
+                    parsed_profile={"extracted_skills": extracted_skills},
+                    outbound_text=outbound_text,
+                ),
+                dense_sim_map=dense_sim_map,
+                rrf_map=rrf_map,
+                reranked={
+                    rerank_ids[sc.index]: sc.relevance_score for sc in rerank_outcome.scores or []
+                },
+                active_embedding_model=active_embedding_model,
             )
-            gated_out_items.sort(
-                key=lambda x: (-x.match_score, -tiebreak_map.get(str(x.job_id), 0.0), str(x.job_id))
-            )
-
-            pool = CachedRecommendationPool(
+            pool_type = _FallbackPool if rerank_outcome.reranker_fallback else CachedRecommendationPool
+            pool = pool_type(
                 primary_items=primary_items,
                 gated_out_items=gated_out_items,
                 reranker_used=rerank_outcome.reranker_used,
                 reranker_fallback=rerank_outcome.reranker_fallback,
                 fallback_notice=rerank_outcome.fallback_notice,
             )
-            # Layer 2 cache: never cache degraded reranker fallback results (timeout/429) for 30 min
-            if not rerank_outcome.reranker_fallback:
-                rec_cache.set(rec_cache_key, pool)
+            rec_cache.set(rec_cache_key, pool)
 
             stage_timing["scoring_gate_ms"] = int((time.perf_counter() - t4) * 1000)
             return pool

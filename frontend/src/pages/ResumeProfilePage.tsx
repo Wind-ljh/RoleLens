@@ -150,6 +150,8 @@ export function ResumeProfilePage({
 
   const [detail, setDetail] = useState<ResumeDetail | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
+  const [detailFailed, setDetailFailed] = useState(false);
+  const detailRequest = useRef<AbortController | null>(null);
   const [uploading, setUploading] = useState(false);
   const [pasteBoxOpen, setPasteBoxOpen] = useState(false);
   const [pasteText, setPasteText] = useState("");
@@ -223,15 +225,21 @@ export function ResumeProfilePage({
   }, [profile]);
 
   const loadActiveDetail = useCallback(async (resumeId: string | null) => {
-    if (!resumeId) {
-      setDetail(null);
-      setSectionDrafts({});
-      setSkills([]);
-      return;
-    }
-    setLoadingDetail(true);
+    detailRequest.current?.abort();
+    setDetailFailed(false);
+    setDetail(null);
+    setEditingSection(null);
+    setNewSkillText("");
+    setAddingSkill(false);
+    setSectionDrafts({});
+    setSkills([]);
+    setLoadingDetail(Boolean(resumeId));
+    if (!resumeId) return;
+    const controller = new AbortController();
+    detailRequest.current = controller;
     try {
-      const d = await api.getResume(resumeId);
+      const d = await api.getResume(resumeId, controller.signal);
+      if (controller.signal.aborted) return;
       setDetail(d);
       const grouped: Record<string, string[]> = {};
       for (const ch of d.resume_chunks) {
@@ -254,14 +262,15 @@ export function ResumeProfilePage({
       setSectionDrafts(nextDrafts);
       setSkills(readExtractedSkills(d));
     } catch {
-      toast({ title: "读取简历详情失败", variant: "error" });
+      if (!controller.signal.aborted) setDetailFailed(true);
     } finally {
-      setLoadingDetail(false);
+      if (!controller.signal.aborted) setLoadingDetail(false);
     }
-  }, [toast]);
+  }, []);
 
   useEffect(() => {
     void loadActiveDetail(activeResumeId);
+    return () => detailRequest.current?.abort();
   }, [activeResumeId, loadActiveDetail]);
 
   const handleUploadFile = async (file: File | null) => {
@@ -305,9 +314,7 @@ export function ResumeProfilePage({
     try {
       await api.patchResume(id, { version_label: label });
       await onRefreshResumes();
-      if (id === activeResumeId) {
-        setDetail((prev) => (prev ? { ...prev, version_label: label } : prev));
-      }
+      setDetail((prev) => (prev?.id === id ? { ...prev, version_label: label } : prev));
       toast({ title: "已更新版本名称", variant: "success" });
     } catch {
       toast({ title: "重命名失败", variant: "error" });
@@ -332,11 +339,12 @@ export function ResumeProfilePage({
   };
 
   const handleReparseResume = async (targetId: string) => {
+    const currentDetail = detailRequest.current;
     setReparsingId(targetId);
     try {
       const updated = await api.reparseResume(targetId);
       await onRefreshResumes();
-      if (targetId === activeResumeId) {
+      if (targetId === activeResumeId && currentDetail && !currentDetail.signal.aborted) {
         await loadActiveDetail(targetId);
       }
       onMatchingDataChanged?.();
@@ -383,10 +391,13 @@ export function ResumeProfilePage({
       }
     }
     try {
+      const currentDetail = detailRequest.current;
       const updated = await api.patchResume(detail.id, { resume_chunks: nextChunks });
-      setDetail(updated);
-      setSkills(readExtractedSkills(updated));
-      setEditingSection(null);
+      if (currentDetail && !currentDetail.signal.aborted) {
+        setDetail(updated);
+        setSkills(readExtractedSkills(updated));
+        setEditingSection(null);
+      }
       await onRefreshResumes();
       onMatchingDataChanged?.();
       toast({ title: "已保存简历校对内容", variant: "success" });
@@ -406,7 +417,7 @@ export function ResumeProfilePage({
         extracted_skills: nextSkills,
       };
       const updated = await api.patchResume(detail.id, { parsed_profile: nextProfile });
-      setDetail(updated);
+      setDetail((prev) => prev?.id === updated.id ? updated : prev);
       await onRefreshResumes();
       onMatchingDataChanged?.();
     } catch {
@@ -606,12 +617,12 @@ export function ResumeProfilePage({
               placeholder="版本名称（可选，如：手机粘贴版）"
               className="text-base md:text-xs"
             />
-            <textarea
+            <Textarea
               value={pasteText}
               onChange={(e) => setPasteText(e.target.value)}
               rows={5}
               placeholder="粘贴教育背景、专业技能、实习或项目经历（至少 20 字）…"
-              className="w-full rounded-xl border border-[#E5E7EB] bg-[#F7F8FA] px-3 py-2 text-base md:text-xs text-slate-900 leading-relaxed focus:outline-none focus:ring-2 focus:ring-mint-500/40"
+              className="rounded-xl bg-[#F7F8FA] text-base md:text-xs"
             />
             <div className="flex items-center justify-end gap-2">
               <Button
@@ -729,12 +740,12 @@ export function ResumeProfilePage({
                                       if (e.key === "Enter") void handleConfirmRename(r.id);
                                       if (e.key === "Escape") setRenamingId(null);
                                     }}
-                                    className="h-7 w-48 text-xs"
+                                    className="h-9 w-48 text-xs"
                                     autoFocus
                                   />
                                   <Button
                                     size="sm"
-                                    className="h-7 px-2"
+                                    className="h-9 px-2"
                                     onClick={() => void handleConfirmRename(r.id)}
                                   >
                                     <Check className="h-3 w-3" />
@@ -870,6 +881,11 @@ export function ResumeProfilePage({
                 <Skeleton className="h-20 rounded-xl" />
                 <Skeleton className="h-20 rounded-xl" />
                 <Skeleton className="h-24 rounded-xl" />
+              </div>
+            ) : detailFailed ? (
+              <div role="alert" className="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+                简历详情加载失败，请重试。
+                <Button variant="outline" onClick={() => void loadActiveDetail(activeResumeId)}>重试</Button>
               </div>
             ) : !detail ? (
               <div className="p-8 text-center text-xs text-slate-500">
@@ -1046,12 +1062,12 @@ export function ResumeProfilePage({
                       }
                     }}
                     placeholder="输入技能名…"
-                    className="h-7 w-32 text-xs rounded-full"
+                    className="h-9 w-32 text-xs rounded-full"
                     autoFocus
                   />
                   <Button
                     size="sm"
-                    className="h-7 px-2.5 rounded-full text-[11px]"
+                    className="h-9 px-2.5 rounded-full text-[11px]"
                     onClick={handleAddSkill}
                   >
                     确定

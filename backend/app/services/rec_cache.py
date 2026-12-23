@@ -1,11 +1,4 @@
-"""Lightweight bounded LRU/TTL caches for recommendation cost & latency defense.
-
-Zero Redis dependency (fits 2C2G single-worker architecture):
-1. `QueryVectorCache`: caches 1024-d resume query vectors keyed by `(resume_content_hash, model_name)`.
-2. `RecommendationResultCache`: caches sorted Top-50 recommendation results keyed by
-   `(user_id, resume_content_hash, profile_fingerprint, embedding_model, reranker_model, filters, corpus_version)`.
-   Supports instant pagination slicing (`[offset : offset + top_k]`) with ZERO external API calls.
-"""
+"""Bounded caches for resume vectors and fully ranked recommendation pools."""
 
 from __future__ import annotations
 
@@ -27,10 +20,15 @@ T = TypeVar("T")
 class BoundedTTLCache(Generic[T]):
     """Thread-safe bounded LRU + TTL cache (no external dependencies)."""
 
-    def __init__(self, *, maxsize: int = 512, ttl_seconds: float = 1800.0) -> None:
+    def __init__(
+        self, *, maxsize: int = 512, ttl_seconds: float = 1800.0,
+        weight: Callable[[T], int] = lambda _: 1,
+    ) -> None:
         self.maxsize = max(1, maxsize)
         self.ttl_seconds = max(1.0, ttl_seconds)
-        self._store: OrderedDict[Any, tuple[float, T]] = OrderedDict()
+        self._weight = weight
+        self._size = 0
+        self._store: OrderedDict[Any, tuple[float, T, int]] = OrderedDict()
         self._lock = threading.Lock()
         self.hits = 0
         self.misses = 0
@@ -42,9 +40,10 @@ class BoundedTTLCache(Generic[T]):
             if entry is None:
                 self.misses += 1
                 return None
-            expires_at, val = entry
+            expires_at, val, weight = entry
             if expires_at <= now:
                 del self._store[key]
+                self._size -= weight
                 self.misses += 1
                 return None
             self._store.move_to_end(key)
