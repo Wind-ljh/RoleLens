@@ -1,5 +1,7 @@
 <p align="center">
-  <img src="./frontend/public/logo.png" alt="职镜 RoleLens" width="72" height="72" />
+  <img src="frontend/public/logo-mark.png" alt="职镜 Logo" height="52" />
+  &nbsp;
+  <img src="frontend/public/brand-wordmark.png" alt="职镜 RoleLens" height="44" />
 </p>
 
 # RoleLens (职镜)
