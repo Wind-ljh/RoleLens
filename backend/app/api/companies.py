@@ -11,15 +11,36 @@ from backend.app.core.database import get_db_session
 from backend.app.models.user import UserProfile
 from backend.app.schemas.company import (
     CompanyDetailResponse,
+    InterviewHubOverviewResponse,
     InterviewQuestionCreateRequest,
     InterviewQuestionCreateResponse,
+    InterviewSearchResponse,
 )
 from backend.app.services.company_service import (
     create_interview_question,
     get_company_detail,
+    get_interview_hub_overview,
+    search_interview_hub,
 )
 
 router = APIRouter(prefix="/api/companies", tags=["companies"])
+
+
+@router.get("/interviews/overview", response_model=InterviewHubOverviewResponse)
+async def interview_hub_overview(
+    db: AsyncSession = Depends(get_db_session),
+) -> InterviewHubOverviewResponse:
+    """Aggregate real in-DB statistics, recent alumni shares, and ranked company cards."""
+    return await get_interview_hub_overview(db)
+
+
+@router.get("/interviews/search", response_model=InterviewSearchResponse)
+async def interview_hub_search(
+    q: str = Query(..., min_length=1, max_length=100, description="Keyword to search"),
+    db: AsyncSession = Depends(get_db_session),
+) -> InterviewSearchResponse:
+    """Search real in-DB questions and companies without fabricating dummy entities."""
+    return await search_interview_hub(db, q)
 
 
 @router.get("/detail", response_model=CompanyDetailResponse)

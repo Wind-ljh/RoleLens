@@ -256,6 +256,9 @@ export interface RecommendationResponse {
   session_id: string;
   primary_items: RecommendationItem[];
   gated_out_items: RecommendationItem[];
+  total_matched?: number;
+  total_primary?: number;
+  has_more?: boolean;
   reranker_used: boolean;
   reranker_fallback: boolean;
   fallback_notice: string | null;
@@ -456,6 +459,52 @@ export interface CompanyDetailResponse {
   disclaimer: string;
   interview_question_count: number;
   interview_questions: InterviewQuestionItem[];
+}
+
+export interface LatestAlumniShareItem {
+  id: string;
+  company_name: string;
+  job_title: string;
+  question_type: InterviewQuestionType;
+  interview_round: InterviewRound;
+  question_text_snippet: string;
+  created_at: string;
+  relative_time: string;
+}
+
+export interface CompanyOverviewItem {
+  company_name: string;
+  normalized_company_name: string;
+  question_count: number;
+  recent_30d_count: number;
+  latest_updated_at: string;
+  category?: string | null;
+  active_job_count?: number;
+  desc?: string | null;
+}
+
+export interface InterviewHubOverviewResponse {
+  company_count: number;
+  question_count: number;
+  recent_30d_count: number;
+  latest_shares: LatestAlumniShareItem[];
+  companies: CompanyOverviewItem[];
+}
+
+export interface InterviewSearchResultItem {
+  id: string;
+  company_name: string;
+  job_title: string;
+  interview_round: InterviewRound;
+  question_type: InterviewQuestionType;
+  question_text: string;
+  created_at: string;
+}
+
+export interface InterviewSearchResponse {
+  total: number;
+  companies: CompanyOverviewItem[];
+  questions: InterviewSearchResultItem[];
 }
 
 /** 产品级反馈分类与处理状态枚举 */

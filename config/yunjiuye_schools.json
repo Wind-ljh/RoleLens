@@ -1,6 +1,6 @@
 {
-  "schema_version": "1.1.0",
-  "description": "综合高校校招公告模板配置。支持云就业 SSR（cqbys，含真实 /campus/index/page/{n} 分页）与高校 frontpage_json 接口（如武大），单套配置驱动多校。",
+  "schema_version": "1.2.0",
+  "description": "综合高校校招公告模板配置。支持云就业 SSR（cqbys，含真实 /campus/index/page/{n} 分页）与高校 frontpage_json 接口（如武大、中传、央财、北师大），单套配置驱动多校。",
   "schools": [
     {
       "source_platform": "swu_cqbys",
@@ -8,7 +8,7 @@
       "channel": "swu_campus",
       "template": "cqbys",
       "endpoint_url": "https://swu.cqbys.com/campus",
-      "default_limit": 20,
+      "default_limit": 60,
       "enabled": true
     },
     {
@@ -17,7 +17,7 @@
       "channel": "cqu_campus",
       "template": "cqbys",
       "endpoint_url": "https://cqu.cqbys.com/campus",
-      "default_limit": 20,
+      "default_limit": 60,
       "enabled": true
     },
     {
@@ -26,7 +26,7 @@
       "channel": "swupl_campus",
       "template": "cqbys",
       "endpoint_url": "https://swupl.cqbys.com/campus",
-      "default_limit": 20,
+      "default_limit": 50,
       "enabled": true
     },
     {
@@ -35,7 +35,7 @@
       "channel": "cqnu_campus",
       "template": "cqbys",
       "endpoint_url": "https://cqnu.cqbys.com/campus",
-      "default_limit": 20,
+      "default_limit": 50,
       "enabled": true
     },
     {
@@ -44,7 +44,7 @@
       "channel": "cqupt_campus",
       "template": "cqbys",
       "endpoint_url": "https://cqupt.cqbys.com/campus",
-      "default_limit": 20,
+      "default_limit": 60,
       "enabled": true
     },
     {
@@ -54,7 +54,118 @@
       "template": "frontpage_json",
       "endpoint_url": "https://xsjy.whu.edu.cn/f/recruitmentinfo/ajax_frontRecruitinfo",
       "base_url": "https://xsjy.whu.edu.cn",
-      "default_limit": 20,
+      "default_limit": 60,
+      "enabled": true
+    },
+    {
+      "source_platform": "cqmu_cqbys",
+      "school_name": "重庆医科大学",
+      "channel": "cqmu_campus",
+      "template": "cqbys",
+      "endpoint_url": "https://cqmu.cqbys.com/campus",
+      "default_limit": 60,
+      "enabled": true
+    },
+    {
+      "source_platform": "cuc_fp",
+      "school_name": "中国传媒大学",
+      "channel": "cuc_campus",
+      "template": "frontpage_json",
+      "endpoint_url": "https://jy.cuc.edu.cn/f/recruitmentinfo/ajax_frontRecruitinfo",
+      "base_url": "https://jy.cuc.edu.cn",
+      "default_limit": 60,
+      "enabled": true
+    },
+    {
+      "source_platform": "cufe_fp",
+      "school_name": "中央财经大学",
+      "channel": "cufe_campus",
+      "template": "frontpage_json",
+      "endpoint_url": "https://scc.cufe.edu.cn/f/recruitmentinfo/ajax_frontRecruitinfo",
+      "base_url": "https://scc.cufe.edu.cn",
+      "default_limit": 60,
+      "enabled": true
+    },
+    {
+      "source_platform": "bnu_fp",
+      "school_name": "北京师范大学",
+      "channel": "bnu_campus",
+      "template": "frontpage_json",
+      "endpoint_url": "https://career.bnu.edu.cn/f/recruitmentinfo/ajax_frontRecruitinfo",
+      "base_url": "https://career.bnu.edu.cn",
+      "default_limit": 60,
+      "enabled": true
+    },
+    {
+      "source_platform": "ccnu_bysjy",
+      "school_name": "华中师范大学",
+      "channel": "ccnu_campus",
+      "template": "cqbys",
+      "endpoint_url": "https://career.ccnu.edu.cn/campus",
+      "default_limit": 50,
+      "enabled": true
+    },
+    {
+      "source_platform": "ctbu_cqbys",
+      "school_name": "重庆工商大学",
+      "channel": "ctbu_campus",
+      "template": "cqbys",
+      "endpoint_url": "https://ctbu.cqbys.com/campus",
+      "default_limit": 50,
+      "enabled": true
+    },
+    {
+      "source_platform": "sisu_cqbys",
+      "school_name": "四川外国语大学",
+      "channel": "sisu_campus",
+      "template": "cqbys",
+      "endpoint_url": "https://sisu.cqbys.com/campus",
+      "default_limit": 50,
+      "enabled": true
+    },
+    {
+      "source_platform": "scfai_cqbys",
+      "school_name": "四川美术学院",
+      "channel": "scfai_campus",
+      "template": "cqbys",
+      "endpoint_url": "https://scfai.cqbys.com/campus",
+      "default_limit": 50,
+      "enabled": true
+    },
+    {
+      "source_platform": "cqut_cqbys",
+      "school_name": "重庆理工大学",
+      "channel": "cqut_campus",
+      "template": "cqbys",
+      "endpoint_url": "https://cqut.cqbys.com/campus",
+      "default_limit": 50,
+      "enabled": true
+    },
+    {
+      "source_platform": "cqjtu_cqbys",
+      "school_name": "重庆交通大学",
+      "channel": "cqjtu_campus",
+      "template": "cqbys",
+      "endpoint_url": "https://cqjtu.cqbys.com/campus",
+      "default_limit": 50,
+      "enabled": true
+    },
+    {
+      "source_platform": "cqust_cqbys",
+      "school_name": "重庆科技大学",
+      "channel": "cqust_campus",
+      "template": "cqbys",
+      "endpoint_url": "https://cqust.cqbys.com/campus",
+      "default_limit": 50,
+      "enabled": true
+    },
+    {
+      "source_platform": "cqwu_cqbys",
+      "school_name": "重庆文理学院",
+      "channel": "cqwu_campus",
+      "template": "cqbys",
+      "endpoint_url": "https://cqwu.cqbys.com/campus",
+      "default_limit": 50,
       "enabled": true
     }
   ]

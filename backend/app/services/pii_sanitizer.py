@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -137,12 +138,37 @@ def build_outbound_resume_text(
     return "\n".join(lines)
 
 
-def load_skill_alias_map(
+_DEFAULT_TAXONOMY_KEY = str(DEFAULT_TAXONOMY_PATH.resolve())
+_TAXONOMY_STAT_TTL_SECONDS = 5.0
+_SKILL_TAXONOMY_CACHE: dict[
+    str,
+    tuple[float, float | None, dict[str, str], list[str], dict[str, re.Pattern[str]]],
+] = {}
+
+
+def _load_skill_taxonomy_bundle(
     taxonomy_path: Path = DEFAULT_TAXONOMY_PATH,
-) -> tuple[dict[str, str], list[str]]:
-    """Load lowercase alias/canonical -> canonical skill map from external taxonomy."""
+) -> tuple[dict[str, str], list[str], dict[str, re.Pattern[str]]]:
+    """Load and `mtime`-cache skill alias map, sorted keys, and boundary patterns."""
+    key = (
+        _DEFAULT_TAXONOMY_KEY
+        if taxonomy_path is DEFAULT_TAXONOMY_PATH
+        else str(taxonomy_path.resolve())
+    )
+    now_mono = time.monotonic()
+    cached = _SKILL_TAXONOMY_CACHE.get(key)
+    if cached is not None and (now_mono - cached[0]) < _TAXONOMY_STAT_TTL_SECONDS:
+        return cached[2], cached[3], cached[4]
+
+    mtime = taxonomy_path.stat().st_mtime if taxonomy_path.exists() else None
+    if cached is not None and cached[1] == mtime:
+        _SKILL_TAXONOMY_CACHE[key] = (now_mono, mtime, cached[2], cached[3], cached[4])
+        return cached[2], cached[3], cached[4]
+
     if not taxonomy_path.exists():
-        return {}, []
+        _SKILL_TAXONOMY_CACHE[key] = (now_mono, None, {}, [], {})
+        return {}, [], {}
+
     data = json.loads(taxonomy_path.read_text(encoding="utf-8"))
     alias_map: dict[str, str] = {}
     for item in data.get("skills", []):
@@ -154,7 +180,30 @@ def load_skill_alias_map(
             a_str = str(alias).strip()
             if a_str:
                 alias_map.setdefault(a_str.lower(), canonical)
+
+    # Sort longest-first so e.g. `C++` / `C#` / `JavaScript` precede `C` / `Java`
     sorted_keys = sorted(alias_map.keys(), key=len, reverse=True)
+    boundary_patterns: dict[str, re.Pattern[str]] = {}
+    for term in sorted_keys:
+        need_prefix = term[0].isascii() and term[0].isalnum()
+        need_suffix = term[-1].isascii() and term[-1].isalnum()
+        if need_prefix or need_suffix:
+            escaped = re.escape(term)
+            prefix = r"(?<![A-Za-z0-9_])" if need_prefix else ""
+            suffix = r"(?![A-Za-z0-9_+.#])" if need_suffix else ""
+            boundary_patterns[term] = re.compile(
+                f"{prefix}{escaped}{suffix}", flags=re.IGNORECASE
+            )
+
+    _SKILL_TAXONOMY_CACHE[key] = (now_mono, mtime, alias_map, sorted_keys, boundary_patterns)
+    return alias_map, sorted_keys, boundary_patterns
+
+
+def load_skill_alias_map(
+    taxonomy_path: Path = DEFAULT_TAXONOMY_PATH,
+) -> tuple[dict[str, str], list[str]]:
+    """Load lowercase alias/canonical -> canonical skill map from external taxonomy (mtime-cached)."""
+    alias_map, sorted_keys, _ = _load_skill_taxonomy_bundle(taxonomy_path)
     return alias_map, sorted_keys
 
 
@@ -163,26 +212,25 @@ def extract_resume_skills(
     *,
     taxonomy_path: Path = DEFAULT_TAXONOMY_PATH,
 ) -> list[str]:
-    """Deterministically extract canonical skill names from sanitized resume text."""
+    """Deterministically extract canonical skill names via C-level substring pre-filter + boundary regex."""
     if not text:
         return []
-    alias_map, sorted_keys = load_skill_alias_map(taxonomy_path)
+    alias_map, sorted_keys, boundary_patterns = _load_skill_taxonomy_bundle(taxonomy_path)
     if not sorted_keys:
         return []
 
+    text_low = text.lower()
     found: list[str] = []
     seen: set[str] = set()
     for term in sorted_keys:
-        escaped = re.escape(term)
-        prefix = r"(?<![A-Za-z0-9_])" if term[0].isascii() and term[0].isalnum() else ""
-        suffix = (
-            r"(?![A-Za-z0-9_+.#])"
-            if term[-1].isascii() and term[-1].isalnum()
-            else ""
-        )
-        if re.search(f"{prefix}{escaped}{suffix}", text, flags=re.IGNORECASE):
-            canonical = alias_map[term]
-            if canonical not in seen:
-                seen.add(canonical)
-                found.append(canonical)
+        if term not in text_low:
+            continue
+        canonical = alias_map[term]
+        if canonical in seen:
+            continue
+        pat = boundary_patterns.get(term)
+        if pat is not None and pat.search(text) is None:
+            continue
+        seen.add(canonical)
+        found.append(canonical)
     return found

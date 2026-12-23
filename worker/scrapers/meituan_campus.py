@@ -91,7 +91,7 @@ class MeituanCampusScraper(BaseScraper):
         *,
         request_delay_seconds: float = 0.25,
         page_size: int = 30,
-        max_pages_per_type: int = 4,
+        max_pages_per_type: int = 15,
     ) -> None:
         self.request_delay_seconds = request_delay_seconds
         self.page_size = max(10, min(50, page_size))

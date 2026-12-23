@@ -630,21 +630,21 @@ def _save_resume_state(path: Path, state: dict[str, Any]) -> None:
 def _build_live_scrapers(source: str, limit_override: int | None) -> list[tuple[BaseScraper, int]]:
     pairs: list[tuple[BaseScraper, int]] = []
     if source in ("ncss_national", "all"):
-        pairs.append((NcssNationalScraper(), limit_override if limit_override is not None else 120))
+        pairs.append((NcssNationalScraper(), limit_override if limit_override is not None else 800))
     if source in ("yunjiuye", "all"):
-        for scr in build_university_scrapers(detail_delay_seconds=0.15, max_pages=2):
+        for scr in build_university_scrapers(detail_delay_seconds=0.12, max_pages=4):
             per = limit_override if limit_override is not None else scr.school.default_limit
             pairs.append((scr, per))
     elif source == "swu":
         pairs.append((SwuCampusScraper(), limit_override if limit_override is not None else 20))
     if source in ("meituan", "all"):
-        pairs.append((MeituanCampusScraper(), limit_override if limit_override is not None else 100))
+        pairs.append((MeituanCampusScraper(), limit_override if limit_override is not None else 500))
     if source in ("iguopin", "all"):
-        pairs.append((IguopinScraper(request_delay_seconds=2.6), limit_override if limit_override is not None else 50))
+        pairs.append((IguopinScraper(request_delay_seconds=2.6, max_pages=8), limit_override if limit_override is not None else 140))
     if source == "ncss":
         pairs.append((SwuNcssInternshipsScraper(), limit_override if limit_override is not None else 20))
     if source in ("v2ex", "all"):
-        pairs.append((V2exJobsScraper(), limit_override if limit_override is not None else 10))
+        pairs.append((V2exJobsScraper(), limit_override if limit_override is not None else 20))
     return pairs
 
 

@@ -17,16 +17,16 @@ function getTierStyle(score: number): TierStyle {
     return {
       bgClass: "match-card-strong",
       label: "强烈匹配",
-      gradStart: "#00D4FF",
-      gradEnd: "#00F5A0",
+      gradStart: "#00F0A8",
+      gradEnd: "#2DD4BF",
     };
   }
   if (score >= 0.75) {
     return {
       bgClass: "match-card-high",
       label: "高度匹配",
-      gradStart: "#22D3EE",
-      gradEnd: "#34D399",
+      gradStart: "#67E8F9",
+      gradEnd: "#2DD4BF",
     };
   }
   if (score >= 0.62) {
@@ -130,7 +130,7 @@ export function MatchScoreRing({
         ? { text: "✕ 基本条件不符", cls: "text-rose-200" }
         : {
             text: unknownCount > 0 ? `▲ ${unknownCount} 项条件待确认` : "▲ 部分条件待确认",
-            cls: "text-amber-200",
+            cls: "text-[#FBBF24]",
           };
 
   const ringSvg = (
@@ -183,7 +183,7 @@ export function MatchScoreRing({
       <div
         className={cn(
           tier.bgClass,
-          "rounded-2xl p-5 text-white flex flex-col gap-3.5",
+          "rounded-2xl ring-1 ring-inset ring-[#2EE6B8]/20 p-5 text-white flex flex-col gap-3.5",
           className,
         )}
       >
@@ -195,9 +195,11 @@ export function MatchScoreRing({
               <span
                 className={cn(
                   "px-2 py-0.5 rounded-full text-[11px] font-medium border",
-                  targetPct >= 45
-                    ? "bg-[#00E599]/20 text-[#6EE7B7] border-[#00E599]/30"
-                    : "bg-white/10 text-slate-200 border-white/20",
+                  targetPct >= 85
+                    ? "bg-[#D8FF72]/20 text-[#D8FF72] border-[#D8FF72]/30"
+                    : targetPct >= 45
+                      ? "bg-[#00E599]/20 text-[#6EE7B7] border-[#00E599]/30"
+                      : "bg-white/10 text-slate-200 border-white/20",
                 )}
               >
                 {targetPct >= 85
@@ -228,7 +230,7 @@ export function MatchScoreRing({
       onClick={onClick}
       className={cn(
         tier.bgClass,
-        "w-[184px] shrink-0 rounded-2xl p-4 text-white flex flex-col items-center justify-between text-center transition-transform duration-150 hover:brightness-110 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mint-500",
+        "w-[184px] shrink-0 rounded-2xl ring-1 ring-inset ring-[#2EE6B8]/20 p-4 text-white flex flex-col items-center justify-between text-center transition-transform duration-150 hover:brightness-110 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mint-500",
         className,
       )}
     >

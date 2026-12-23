@@ -197,6 +197,9 @@ async def send_verification_code(
         )
     except EmailDeliveryError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Unexpected error during verification code delivery: %s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="邮件发信超时或服务异常，请稍后重试。") from exc
 
     # Invalidate any prior unused codes for the same email & purpose
     await db.execute(

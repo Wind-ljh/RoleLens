@@ -5,7 +5,7 @@
 /* shadcn/ui design tokens — 职镜 RoleLens theme (Jobright mint × Linear grayscale) */
 @layer base {
   :root {
-    --background: 220 20% 97.6%; /* #F7F8FA canvas */
+    --background: 152 33% 96%; /* #F3F8F6 canvas */
     --foreground: 222 47% 11%;
     --card: 0 0% 100%;
     --card-foreground: 222 47% 11%;
@@ -21,8 +21,8 @@
     --accent-foreground: 168 79% 6%;
     --destructive: 0 72% 51%;
     --destructive-foreground: 0 0% 100%;
-    --border: 220 13% 91%; /* #E5E7EB hairline */
-    --input: 220 13% 91%;
+    --border: 150 18% 91%; /* #E2ECE8 hairline */
+    --input: 150 18% 91%;
     --ring: 160 100% 45%;
     --radius: 0.75rem;
   }
@@ -38,7 +38,7 @@
 
   body {
     font-family: Inter, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
-    background-color: #f7f8fa;
+    background-color: #f3f8f6;
     color: #0f172a;
   }
 
@@ -66,23 +66,23 @@
 }
 
 .match-card-strong {
-  background: linear-gradient(180deg, #020806 0%, #032b1d 52%, #065239 100%);
+  background: linear-gradient(135deg, #0a3440 0%, #06242e 52%, #041920 100%);
 }
 
 .match-card-high {
-  background: linear-gradient(180deg, #020808 0%, #032828 54%, #064844 100%);
+  background: linear-gradient(135deg, #0a3440 0%, #06242e 58%, #041920 100%);
 }
 
 .match-card-good {
-  background: linear-gradient(180deg, #02070a 0%, #032433 56%, #063e52 100%);
+  background: linear-gradient(135deg, #0a3440 0%, #06242e 62%, #041920 100%);
 }
 
 .match-card-fair {
-  background: linear-gradient(180deg, #06080d 0%, #111827 58%, #1e293b 100%);
+  background: linear-gradient(135deg, #123642 0%, #082832 58%, #041920 100%);
 }
 
 .match-card-low {
-  background: linear-gradient(180deg, #1e293b 0%, #334155 58%, #475569 100%);
+  background: linear-gradient(135deg, #243f46 0%, #17323a 58%, #0a2229 100%);
 }
 
 /* Evidence highlights inside JD原文 */

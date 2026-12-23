@@ -9,12 +9,14 @@ Zero Redis dependency (fits 2C2G single-worker architecture):
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import threading
 import time
 from collections import OrderedDict
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from typing import Any, Generic, TypeVar
 
 import numpy as np
@@ -95,12 +97,71 @@ def compute_profile_fingerprint(user: Any) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
+@dataclass(slots=True)
+class _InFlightSlot:
+    event: asyncio.Event = field(default_factory=asyncio.Event)
+    result: Any = None
+    error: BaseException | None = None
+    done: bool = False
+
+
+class AsyncSingleFlight:
+    """Coalesce concurrent async calls sharing the same key with guaranteed `try/finally` cleanup."""
+
+    def __init__(self) -> None:
+        self._slots: dict[Any, _InFlightSlot] = {}
+
+    @property
+    def in_flight_count(self) -> int:
+        return len(self._slots)
+
+    async def run(
+        self,
+        key: Any,
+        factory: Callable[[], Awaitable[T]],
+    ) -> tuple[T, bool]:
+        """Run `factory()` once per concurrent key; return `(value, was_coalesced)`."""
+        existing = self._slots.get(key)
+        if existing is not None:
+            await existing.event.wait()
+            if existing.error is not None:
+                raise existing.error
+            if existing.done:
+                return existing.result, True
+            # Leader vanished unexpectedly; fall through and compute cleanly.
+
+        slot = _InFlightSlot()
+        self._slots[key] = slot
+        try:
+            value = await factory()
+            slot.result = value
+            slot.done = True
+            return value, False
+        except BaseException as exc:
+            slot.error = exc
+            raise
+        finally:
+            if self._slots.get(key) is slot:
+                self._slots.pop(key, None)
+            slot.event.set()
+
+    def clear(self) -> None:
+        self._slots.clear()
+
+
 _query_vector_cache: BoundedTTLCache[np.ndarray] = BoundedTTLCache(
     maxsize=512, ttl_seconds=3600.0
 )
 _rec_result_cache: BoundedTTLCache[CachedRecommendationPool] = BoundedTTLCache(
     maxsize=512, ttl_seconds=1800.0
 )
+_job_inferred_skills_cache: BoundedTTLCache[tuple[str, ...]] = BoundedTTLCache(
+    maxsize=5000, ttl_seconds=3600.0
+)
+_job_domains_cache: BoundedTTLCache[dict[str, float]] = BoundedTTLCache(
+    maxsize=5000, ttl_seconds=3600.0
+)
+_rec_single_flight = AsyncSingleFlight()
 
 
 def get_query_vector_cache() -> BoundedTTLCache[np.ndarray]:
@@ -111,6 +172,21 @@ def get_rec_result_cache() -> BoundedTTLCache[CachedRecommendationPool]:
     return _rec_result_cache
 
 
+def get_job_inferred_skills_cache() -> BoundedTTLCache[tuple[str, ...]]:
+    return _job_inferred_skills_cache
+
+
+def get_job_domains_cache() -> BoundedTTLCache[dict[str, float]]:
+    return _job_domains_cache
+
+
+def get_rec_single_flight() -> AsyncSingleFlight:
+    return _rec_single_flight
+
+
 def clear_all_recommendation_caches() -> None:
     _query_vector_cache.clear()
     _rec_result_cache.clear()
+    _job_inferred_skills_cache.clear()
+    _job_domains_cache.clear()
+    _rec_single_flight.clear()

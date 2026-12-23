@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 
 import type { JobListItem, RecommendationItem } from "@/types/api";
+import { formatJobCategory } from "@/lib/jobTaxonomy";
 import { feedCardVariants } from "@/lib/motion";
 import { CompanyAvatar } from "@/components/CompanyAvatar";
 import { MatchScoreRing } from "@/components/MatchScoreRing";
@@ -81,7 +82,7 @@ export function RecommendedJobCard({
       initial="hidden"
       animate="visible"
       exit="exit"
-      className="group bg-white rounded-2xl border border-[#E5E7EB] p-4 sm:p-5 flex flex-col md:flex-row items-stretch justify-between gap-4 sm:gap-5 transition-all duration-200 hover:-translate-y-0.5 hover:border-emerald-300/80 hover:shadow-[0_6px_24px_rgba(3,26,22,0.05)] overflow-hidden"
+      className="group bg-white rounded-2xl border border-[#E2ECE8] p-4 sm:p-5 flex flex-col md:flex-row items-stretch justify-between gap-4 sm:gap-5 transition-all duration-200 hover:-translate-y-0.5 hover:border-[#00D68F]/50 hover:shadow-[0_10px_30px_rgba(4,108,78,0.08)] overflow-hidden"
     >
       {/* Left main job details */}
       <div className="flex-1 flex flex-col justify-between gap-3.5 min-w-0">
@@ -106,7 +107,9 @@ export function RecommendedJobCard({
                     "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium",
                     item.is_potentially_stale
                       ? "bg-amber-50 border border-amber-200 text-amber-800 font-semibold"
-                      : "bg-mint-50 text-ink-800",
+                      : item.days_since_published === 0
+                        ? "bg-[#EEFFCC] text-[#154D28] font-semibold"
+                        : "bg-mint-50 text-ink-800",
                   )}
                 >
                   {item.is_potentially_stale && (
@@ -147,7 +150,7 @@ export function RecommendedJobCard({
                 {item.category && (
                   <>
                     <span className="text-slate-300">·</span>
-                    <span className="text-slate-500">{item.category}</span>
+                    <span className="text-slate-500">{formatJobCategory(item.category)}</span>
                   </>
                 )}
               </div>
@@ -161,7 +164,7 @@ export function RecommendedJobCard({
             </span>
             <span className="inline-flex items-center gap-1.5 truncate">
               <Briefcase className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-              <span>{item.category || "岗位方向见详情"}</span>
+              <span>{formatJobCategory(item.category)}</span>
             </span>
             <span className="inline-flex items-center gap-1.5 truncate">
               <Coins className="h-3.5 w-3.5 text-slate-400 shrink-0" />
@@ -246,7 +249,7 @@ export function RecommendedJobCard({
             <button
               type="button"
               onClick={() => onOpenEvidence(item.job_id, true)}
-              className="h-11 sm:h-8 px-4 flex-1 sm:flex-initial justify-center rounded-full bg-mint-500 hover:bg-mint-600 text-ink-900 text-xs font-semibold inline-flex items-center gap-1 transition-all active:scale-[0.98] whitespace-nowrap"
+              className="h-11 sm:h-8 px-4 flex-1 sm:flex-initial justify-center rounded-full bg-gradient-to-r from-[#00E599] to-[#00C48C] hover:from-[#00D98F] hover:to-[#00B37E] text-[#05251D] text-xs font-semibold inline-flex items-center gap-1 shadow-[0_4px_12px_rgba(0,196,140,0.18)] transition-all active:scale-[0.98] whitespace-nowrap"
             >
               <span>去投递</span>
               <ExternalLink className="h-3 w-3 shrink-0" />
@@ -297,7 +300,7 @@ export function PublicJobCard({
       animate="visible"
       exit="exit"
       onClick={() => onOpenDetail(item.id, false)}
-      className="group bg-white rounded-2xl border border-[#E5E7EB] p-4 sm:p-5 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3.5 sm:gap-4 cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:border-emerald-300/80 hover:shadow-[0_6px_24px_rgba(3,26,22,0.04)] overflow-hidden"
+      className="group bg-white rounded-2xl border border-[#E2ECE8] p-4 sm:p-5 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3.5 sm:gap-4 cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:border-[#00D68F]/50 hover:shadow-[0_10px_30px_rgba(4,108,78,0.07)] overflow-hidden"
     >
       <div className="flex items-start gap-4 min-w-0 flex-1">
         <CompanyAvatar name={item.company_name ?? item.title} size="md" />
@@ -308,7 +311,9 @@ export function PublicJobCard({
                 "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium",
                 item.is_potentially_stale
                   ? "bg-amber-50 border border-amber-200 text-amber-800 font-semibold"
-                  : "bg-mint-50 text-ink-800",
+                  : item.days_since_published === 0
+                    ? "bg-[#EEFFCC] text-[#154D28] font-semibold"
+                    : "bg-mint-50 text-ink-800",
               )}
             >
               {item.is_potentially_stale && <AlertTriangle className="h-3 w-3" />}
@@ -386,7 +391,7 @@ export function PublicJobCard({
         <button
           type="button"
           onClick={() => onOpenDetail(item.id, true)}
-          className="h-11 sm:h-8 px-4 flex-1 sm:flex-initial justify-center rounded-full bg-mint-50 hover:bg-mint-500 text-ink-800 hover:text-ink-900 text-xs font-semibold transition-colors active:scale-[0.98] whitespace-nowrap"
+          className="h-11 sm:h-8 px-4 flex-1 sm:flex-initial justify-center rounded-full bg-gradient-to-r from-[#00E599] to-[#00C48C] hover:from-[#00D98F] hover:to-[#00B37E] text-[#05251D] text-xs font-semibold shadow-[0_4px_12px_rgba(0,196,140,0.16)] transition-all active:scale-[0.98] whitespace-nowrap"
         >
           查看详情
         </button>

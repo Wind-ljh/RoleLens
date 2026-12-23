@@ -135,7 +135,8 @@ class Settings(BaseSettings):
     smtp_password: str = Field(default="", alias="SMTP_PASSWORD")
     smtp_from: str = Field(default="", alias="SMTP_FROM")
     smtp_use_ssl: bool = Field(default=True, alias="SMTP_USE_SSL")
-    smtp_timeout_seconds: float = Field(default=15.0, alias="SMTP_TIMEOUT_SECONDS")
+    smtp_timeout_seconds: float = Field(default=8.0, alias="SMTP_TIMEOUT_SECONDS")
+    smtp_dev_mode: bool = Field(default=False, alias="SMTP_DEV_MODE")
 
     # Internal Signed Push Ingestion Settings (POST /internal/ingest/jobs)
     ingest_api_url: str = Field(

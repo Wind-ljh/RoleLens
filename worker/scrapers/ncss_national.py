@@ -32,26 +32,67 @@ NCSS_LIST_ENDPOINT = "https://www.ncss.cn/student/jobs/jobslist/ajax/"
 
 # Diverse query slices to respect anonymous 50-record window while covering all majors & regions.
 DEFAULT_QUERY_SLICES: tuple[dict[str, str], ...] = (
-    # Campus full-time across regions & disciplines
+    # Campus full-time across major provinces
     {"jobType": "01", "areaCode": ""},
     {"jobType": "01", "areaCode": "500000"},  # 重庆
     {"jobType": "01", "areaCode": "510000"},  # 四川
     {"jobType": "01", "areaCode": "110000"},  # 北京
-    {"jobType": "01", "jobName": "财务"},
-    {"jobType": "01", "jobName": "运营"},
-    {"jobType": "01", "jobName": "法务"},
-    {"jobType": "01", "jobName": "教师"},
-    {"jobType": "01", "jobName": "工程师"},
+    {"jobType": "01", "areaCode": "310000"},  # 上海
+    {"jobType": "01", "areaCode": "440000"},  # 广东
+    {"jobType": "01", "areaCode": "330000"},  # 浙江
+    {"jobType": "01", "areaCode": "320000"},  # 江苏
+    {"jobType": "01", "areaCode": "420000"},  # 湖北
+    {"jobType": "01", "areaCode": "610000"},  # 陕西
+    # Campus full-time targeted by all 10 disciplines (extra depth on weak domains)
+    {"jobType": "01", "jobName": "医药"},
+    {"jobType": "01", "jobName": "药学"},
+    {"jobType": "01", "jobName": "临床"},
+    {"jobType": "01", "jobName": "护理"},
     {"jobType": "01", "jobName": "生物"},
+    {"jobType": "01", "jobName": "传媒"},
+    {"jobType": "01", "jobName": "编辑"},
+    {"jobType": "01", "jobName": "记者"},
+    {"jobType": "01", "jobName": "新媒体"},
+    {"jobType": "01", "jobName": "公关"},
     {"jobType": "01", "jobName": "设计"},
+    {"jobType": "01", "jobName": "UI"},
+    {"jobType": "01", "jobName": "产品"},
+    {"jobType": "01", "jobName": "算法"},
+    {"jobType": "01", "jobName": "前端"},
+    {"jobType": "01", "jobName": "后端"},
+    {"jobType": "01", "jobName": "Java"},
+    {"jobType": "01", "jobName": "Python"},
+    {"jobType": "01", "jobName": "测试"},
+    {"jobType": "01", "jobName": "嵌入式"},
+    {"jobType": "01", "jobName": "开发"},
+    {"jobType": "01", "jobName": "数据"},
+    {"jobType": "01", "jobName": "财务"},
+    {"jobType": "01", "jobName": "会计"},
+    {"jobType": "01", "jobName": "金融"},
+    {"jobType": "01", "jobName": "审计"},
+    {"jobType": "01", "jobName": "运营"},
+    {"jobType": "01", "jobName": "市场"},
+    {"jobType": "01", "jobName": "法务"},
+    {"jobType": "01", "jobName": "人力"},
+    {"jobType": "01", "jobName": "机械"},
+    {"jobType": "01", "jobName": "电气"},
+    {"jobType": "01", "jobName": "化工"},
+    {"jobType": "01", "jobName": "教师"},
+    {"jobType": "01", "jobName": "科研"},
     # Internships across disciplines
     {"jobType": "02", "jobName": "实习"},
+    {"jobType": "02", "jobName": "医药"},
+    {"jobType": "02", "jobName": "传媒"},
+    {"jobType": "02", "jobName": "新媒体"},
+    {"jobType": "02", "jobName": "策划"},
+    {"jobType": "02", "jobName": "设计"},
+    {"jobType": "02", "jobName": "产品"},
+    {"jobType": "02", "jobName": "算法"},
+    {"jobType": "02", "jobName": "前端"},
+    {"jobType": "02", "jobName": "研发"},
     {"jobType": "02", "jobName": "财务"},
     {"jobType": "02", "jobName": "运营"},
-    {"jobType": "02", "jobName": "产品"},
-    {"jobType": "02", "jobName": "研发"},
     {"jobType": "02", "jobName": "法务"},
-    {"jobType": "02", "jobName": "设计"},
     {"jobType": "02", "jobName": "教育"},
 )
 
@@ -156,9 +197,9 @@ class NcssNationalScraper(BaseScraper):
     def __init__(
         self,
         *,
-        request_delay_seconds: float = 0.25,
+        request_delay_seconds: float = 0.2,
         page_size: int = 10,
-        max_pages_per_slice: int = 2,
+        max_pages_per_slice: int = 4,
         query_slices: tuple[dict[str, str], ...] = DEFAULT_QUERY_SLICES,
     ) -> None:
         self.request_delay_seconds = request_delay_seconds
@@ -255,88 +296,96 @@ class NcssNationalScraper(BaseScraper):
         failed_count = 0
         last_err: str | None = None
 
-        # Balance campus fulltime (01) and intern (02) roughly 60/40 up to limit
-        fulltime_cap = max(1, int(limit * 0.6))
+        # Balance campus fulltime (01) and intern (02), then allow spillover up to limit
+        fulltime_cap = max(1, int(limit * 0.65))
         intern_cap = max(1, limit - fulltime_cap)
         counts_by_type = {"01": 0, "02": 0}
 
         try:
-            for sl in self.query_slices:
+            for pass_no in range(2):
                 if len(items) >= limit:
                     break
-                jt = sl.get("jobType", "01")
-                # Respect balance caps unless all slices of the other type finish
-                if jt == "01" and counts_by_type["01"] >= fulltime_cap:
-                    continue
-                if jt == "02" and counts_by_type["02"] >= intern_cap:
-                    continue
-
-                for page_no in range(1, self.max_pages_per_slice + 1):
+                for sl in self.query_slices:
                     if len(items) >= limit:
                         break
-                    params = {
-                        "jobType": jt,
-                        "areaCode": sl.get("areaCode", ""),
-                        "jobName": sl.get("jobName", ""),
-                        "monthPay": "",
-                        "industrySectors": "",
-                        "property": "",
-                        "categoryCode": "",
-                        "memberLevel": "",
-                        "recruitType": "",
-                        "offset": str(page_no),
-                        "limit": str(self.page_size),
-                    }
-                    try:
-                        resp = http.get(self.endpoint_url, params=params)
-                        pages_requested += 1
-                        if resp.status_code != 200:
-                            failed_count += 1
-                            last_err = f"HTTP {resp.status_code}"
-                            break
-                        data = resp.json()
-                    except Exception as exc:  # noqa: BLE001
-                        failed_count += 1
-                        last_err = f"{type(exc).__name__}: {str(exc)[:120]}"
-                        logger.warning("ncss_national slice %s p%d failed: %s", sl, page_no, last_err)
-                        break
+                    jt = sl.get("jobType", "01")
+                    if pass_no == 0:
+                        if jt == "01" and counts_by_type["01"] >= fulltime_cap:
+                            continue
+                        if jt == "02" and counts_by_type["02"] >= intern_cap:
+                            continue
+                    else:
+                        if jt == "01" and counts_by_type["01"] < fulltime_cap:
+                            continue
+                        if jt == "02" and counts_by_type["02"] < intern_cap:
+                            continue
 
-                    if not data.get("flag"):
-                        break
-                    batch_list = ((data.get("data") or {}).get("list")) or []
-                    if not batch_list:
-                        break
-
-                    raw_fetched += len(batch_list)
-                    new_on_page = 0
-                    for entry in batch_list:
-                        jid = str(entry.get("jobId") or "").strip()
-                        if not jid or jid in seen_ids:
-                            continue
-                        seen_ids.add(jid)
-                        if jid in known:
-                            skipped_known += 1
-                            continue
-                        parsed = self.parse_item(
-                            entry, job_type_code=jt, crawled_at=crawled_at
-                        )
-                        if parsed is None:
-                            skipped_invalid += 1
-                            continue
-                        items.append(parsed)
-                        counts_by_type[jt] = counts_by_type.get(jt, 0) + 1
-                        new_on_page += 1
+                    for page_no in range(1, self.max_pages_per_slice + 1):
                         if len(items) >= limit:
                             break
-                        if jt == "01" and counts_by_type["01"] >= fulltime_cap:
-                            break
-                        if jt == "02" and counts_by_type["02"] >= intern_cap:
+                        params = {
+                            "jobType": jt,
+                            "areaCode": sl.get("areaCode", ""),
+                            "jobName": sl.get("jobName", ""),
+                            "monthPay": "",
+                            "industrySectors": "",
+                            "property": "",
+                            "categoryCode": "",
+                            "memberLevel": "",
+                            "recruitType": "",
+                            "offset": str(page_no),
+                            "limit": str(self.page_size),
+                        }
+                        try:
+                            resp = http.get(self.endpoint_url, params=params)
+                            pages_requested += 1
+                            if resp.status_code != 200:
+                                failed_count += 1
+                                last_err = f"HTTP {resp.status_code}"
+                                break
+                            data = resp.json()
+                        except Exception as exc:  # noqa: BLE001
+                            failed_count += 1
+                            last_err = f"{type(exc).__name__}: {str(exc)[:120]}"
+                            logger.warning("ncss_national slice %s p%d failed: %s", sl, page_no, last_err)
                             break
 
-                    if new_on_page == 0:
-                        break
-                    if self.request_delay_seconds > 0:
-                        time.sleep(self.request_delay_seconds)
+                        if not data.get("flag"):
+                            break
+                        batch_list = ((data.get("data") or {}).get("list")) or []
+                        if not batch_list:
+                            break
+
+                        raw_fetched += len(batch_list)
+                        new_on_page = 0
+                        for entry in batch_list:
+                            jid = str(entry.get("jobId") or "").strip()
+                            if not jid or jid in seen_ids:
+                                continue
+                            seen_ids.add(jid)
+                            if jid in known:
+                                skipped_known += 1
+                                continue
+                            parsed = self.parse_item(
+                                entry, job_type_code=jt, crawled_at=crawled_at
+                            )
+                            if parsed is None:
+                                skipped_invalid += 1
+                                continue
+                            items.append(parsed)
+                            counts_by_type[jt] = counts_by_type.get(jt, 0) + 1
+                            new_on_page += 1
+                            if len(items) >= limit:
+                                break
+                            if pass_no == 0 and jt == "01" and counts_by_type["01"] >= fulltime_cap:
+                                break
+                            if pass_no == 0 and jt == "02" and counts_by_type["02"] >= intern_cap:
+                                break
+
+                        if new_on_page == 0:
+                            break
+                        if self.request_delay_seconds > 0:
+                            time.sleep(self.request_delay_seconds)
 
             status = "ok" if items or failed_count == 0 else "failed"
             return ScrapeResult(

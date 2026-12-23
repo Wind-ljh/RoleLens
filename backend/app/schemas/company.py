@@ -83,3 +83,49 @@ class CompanyDetailResponse(BaseModel):
     disclaimer: str
     interview_question_count: int = 0
     interview_questions: list[InterviewQuestionItem] = Field(default_factory=list)
+
+
+class LatestAlumniShareItem(BaseModel):
+    id: uuid.UUID
+    company_name: str
+    job_title: str
+    question_type: InterviewQuestionType
+    interview_round: InterviewRound
+    question_text_snippet: str
+    created_at: datetime
+    relative_time: str
+
+
+class CompanyOverviewItem(BaseModel):
+    company_name: str
+    normalized_company_name: str
+    question_count: int
+    recent_30d_count: int
+    latest_updated_at: datetime
+    category: str | None = None
+    active_job_count: int = 0
+    desc: str | None = None
+
+
+class InterviewHubOverviewResponse(BaseModel):
+    company_count: int
+    question_count: int
+    recent_30d_count: int
+    latest_shares: list[LatestAlumniShareItem]
+    companies: list[CompanyOverviewItem]
+
+
+class InterviewSearchResultItem(BaseModel):
+    id: uuid.UUID
+    company_name: str
+    job_title: str
+    interview_round: InterviewRound
+    question_type: InterviewQuestionType
+    question_text: str
+    created_at: datetime
+
+
+class InterviewSearchResponse(BaseModel):
+    total: int
+    companies: list[CompanyOverviewItem]
+    questions: list[InterviewSearchResultItem]

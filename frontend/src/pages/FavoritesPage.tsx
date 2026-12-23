@@ -63,25 +63,27 @@ export function FavoritesPage({
   };
 
   return (
-    <div className="flex flex-col min-h-[100dvh]">
-      <header className="sticky top-0 z-20 bg-white/95 backdrop-blur-sm border-b border-[#E5E7EB] px-7 py-4 flex items-center justify-between">
-        <div className="flex flex-col gap-0.5">
-          <h1 className="text-base font-bold text-slate-900">我的收藏与投递</h1>
-          <span className="text-xs text-slate-500">
+    <div className="flex flex-col min-h-full">
+      <header className="sticky top-14 md:top-[var(--workspace-top-offset)] z-20 bg-white/95 backdrop-blur-sm border-b border-[#E2ECE8] px-4 md:px-6 py-3 md:py-3.5 md:min-h-[72px] flex items-center justify-between gap-3">
+        <div className="flex flex-col gap-0.5 min-w-0">
+          <h1 className="text-lg sm:text-xl md:text-[22px] lg:text-2xl font-bold tracking-tight text-[#0F172A] truncate">
+            我的收藏与投递
+          </h1>
+          <span className="text-xs text-slate-500 truncate">
             统一追踪你收藏的心仪岗位，公告内容更新时会自动提醒
           </span>
         </div>
         <button
           type="button"
           onClick={load}
-          className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-[#E5E7EB] bg-white hover:bg-slate-50 text-xs text-slate-700"
+          className="inline-flex items-center gap-1.5 h-9 px-3 md:h-10 md:px-4 text-xs md:text-sm font-semibold rounded-lg border border-[#E2ECE8] bg-white hover:bg-[#F3F8F6] text-slate-700 shrink-0 transition-colors active:scale-[0.98]"
         >
-          <RefreshCw className="h-3.5 w-3.5" />
+          <RefreshCw className="h-3.5 w-3.5 md:h-4 md:w-4" />
           <span>刷新</span>
         </button>
       </header>
 
-      <div className="p-6 max-w-[1100px] w-full mx-auto flex flex-col gap-3.5">
+      <div className="p-4 sm:p-5 w-full flex flex-col gap-3.5">
         {loading ? (
           <>
             <Skeleton className="h-24 rounded-2xl" />
@@ -103,7 +105,7 @@ export function FavoritesPage({
           items.map((item) => (
             <article
               key={item.feedback_id}
-              className="bg-white rounded-2xl border border-[#E5E7EB] hover:border-mint-500/60 p-5 flex items-center justify-between gap-4 transition-all"
+              className="bg-white rounded-2xl border border-[#E2ECE8] hover:border-[#00D68F]/50 hover:shadow-[0_8px_26px_rgba(4,108,78,0.07)] p-5 flex items-center justify-between gap-4 transition-all"
             >
               <div className="flex items-center gap-4 min-w-0 flex-1">
                 <CompanyAvatar name={item.company_name ?? item.title} size="md" />

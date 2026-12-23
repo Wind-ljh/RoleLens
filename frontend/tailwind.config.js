@@ -52,8 +52,8 @@ export default {
           900: "#031A16",
           800: "#063D32",
         },
-        canvas: "#F7F8FA",
-        hairline: "#E5E7EB",
+        canvas: "#F3F8F6",
+        hairline: "#E2ECE8",
       },
       borderRadius: {
         lg: "var(--radius)",

@@ -61,7 +61,7 @@ class IguopinScraper(BaseScraper):
         request_delay_seconds: float = 2.6,
         backoff_seconds: float = 5.0,
         page_size: int = 20,
-        max_pages: int = 4,
+        max_pages: int = 8,
     ) -> None:
         # Hard floor of 2.5s per user constraint
         self.request_delay_seconds = max(2.5, request_delay_seconds)

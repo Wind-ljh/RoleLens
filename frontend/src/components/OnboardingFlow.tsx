@@ -300,12 +300,20 @@ export function OnboardingFlow({
               {/* Left mint-cyan gradient brand panel */}
               <div className="lg:w-[46%] mint-gradient p-5 sm:p-10 lg:p-14 flex flex-col justify-between border-b lg:border-b-0 lg:border-r border-[#E5E7EB] gap-4 lg:gap-8">
                 <div className="flex items-center gap-3">
-                  <BrandLogo size="md" />
-                  <div className="flex flex-col">
-                    <span className="font-bold text-base tracking-tight text-[#031A16]">
-                      职镜 · RoleLens
-                    </span>
-                    <span className="text-xs text-slate-600">
+                  <BrandLogo size="md" className="w-10 h-10 shrink-0 object-contain" />
+                  <div className="flex flex-col justify-center">
+                    <div className="flex items-center gap-2 leading-none">
+                      <img
+                        src="/brand-wordmark.png?v=1"
+                        alt="职镜"
+                        className="h-7 w-auto object-contain shrink-0 select-none"
+                      />
+                      <span className="font-['Space_Grotesk','Inter',system-ui,sans-serif] text-[15px] leading-tight font-bold tracking-[0.04em] select-none">
+                        <span className="text-[#0F172A]">Role</span>
+                        <span className="text-[#059669]">Lens</span>
+                      </span>
+                    </div>
+                    <span className="text-xs text-slate-600 mt-1">
                       照见简历与岗位的真实匹配
                     </span>
                   </div>
@@ -540,12 +548,20 @@ export function OnboardingFlow({
             >
               <div className="lg:w-[46%] mint-gradient p-5 sm:p-10 lg:p-14 flex flex-col justify-between border-b lg:border-b-0 lg:border-r border-[#E5E7EB] gap-4 lg:gap-8">
                 <div className="flex items-center gap-3">
-                  <BrandLogo size="md" />
-                  <div className="flex flex-col">
-                    <span className="font-bold text-base tracking-tight text-[#031A16]">
-                      职镜 · RoleLens
-                    </span>
-                    <span className="text-xs text-slate-600">
+                  <BrandLogo size="md" className="w-10 h-10 shrink-0 object-contain" />
+                  <div className="flex flex-col justify-center">
+                    <div className="flex items-center gap-2 leading-none">
+                      <img
+                        src="/brand-wordmark.png?v=1"
+                        alt="职镜"
+                        className="h-7 w-auto object-contain shrink-0 select-none"
+                      />
+                      <span className="font-['Space_Grotesk','Inter',system-ui,sans-serif] text-[15px] leading-tight font-bold tracking-[0.04em] select-none">
+                        <span className="text-[#0F172A]">Role</span>
+                        <span className="text-[#059669]">Lens</span>
+                      </span>
+                    </div>
+                    <span className="text-xs text-slate-600 mt-1">
                       照见简历与岗位的真实匹配
                     </span>
                   </div>

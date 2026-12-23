@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
+  Building2,
   ChevronDown,
   ChevronRight,
   MessageSquare,
@@ -13,6 +14,7 @@ import {
 
 import type {
   CopilotActionType,
+  InterviewHubOverviewResponse,
   InterviewQuestionItem,
   InterviewQuestionType,
   InterviewRound,
@@ -41,129 +43,6 @@ const TYPE_LABELS: Record<InterviewQuestionType, string> = {
   system_design: "业务与方案设计",
   behavioral: "综合行为面",
 };
-
-interface CompanyGroupItem {
-  name: string;
-  updated: string;
-  count: number;
-  recentAdd?: number;
-  desc?: string;
-}
-
-const COMPANY_GROUPS: ReadonlyArray<{
-  id: string;
-  title: string;
-  subtitle: string;
-  featured: CompanyGroupItem;
-  others: CompanyGroupItem[];
-}> = [
-  {
-    id: "ai-frontier",
-    title: "AI 与大模型前沿",
-    subtitle: "点击任意企业查看全部真题并生成备考突击包",
-    featured: {
-      name: "星辰智能科技有限公司",
-      updated: "1 天前更新",
-      count: 12,
-      recentAdd: 5,
-      desc: "聚焦智能体工作流与企业级检索研发，重点考察大模型应用落地、后端并发服务及检索精度优化实战经验。",
-    },
-    others: [
-      { name: "深度求索", updated: "2 天前更新", count: 24 },
-      { name: "智谱 AI", updated: "3 天前更新", count: 19 },
-      { name: "月之暗面", updated: "5 天前更新", count: 16 },
-      { name: "阿里云通义实验室", updated: "1 周前更新", count: 28 },
-    ],
-  },
-  {
-    id: "big-tech",
-    title: "互联网、运营与产品综合",
-    subtitle: "覆盖产品、运营、市场、设计、职能及技术研发高频题目",
-    featured: {
-      name: "美团",
-      updated: "2 小时前更新",
-      count: 68,
-      recentAdd: 16,
-      desc: "涵盖产品策划、用户运营、市场营销、人力资源、商业分析与研发多职能校招与日常实习面经。",
-    },
-    others: [
-      { name: "字节跳动", updated: "昨天更新", count: 78 },
-      { name: "腾讯", updated: "2 天前更新", count: 64 },
-      { name: "华为", updated: "3 天前更新", count: 52 },
-      { name: "小米", updated: "4 天前更新", count: 33 },
-    ],
-  },
-  {
-    id: "soe-finance-edu",
-    title: "央国企、金融财务与教研综合",
-    subtitle: "覆盖金融财会、法务职能、工程制造、医药与教育科研方向",
-    featured: {
-      name: "中国核工业 / 央国企综合",
-      updated: "1 天前更新",
-      count: 34,
-      recentAdd: 7,
-      desc: "聚焦结构化群面、专业基础知识、公文与综合素质面试，覆盖工程、财会、法务与管培岗位。",
-    },
-    others: [
-      { name: "中信证券", updated: "2 天前更新", count: 29 },
-      { name: "招商银行", updated: "3 天前更新", count: 36 },
-      { name: "迈瑞医疗", updated: "5 天前更新", count: 21 },
-      { name: "新东方 / 高教机构", updated: "1 周前更新", count: 18 },
-    ],
-  },
-];
-
-const LATEST_ALUMNI_SHARES = [
-  { company: "字节跳动", type: "项目深挖", time: "2小时前", highlight: false },
-  { company: "腾讯", type: "算法题", time: "昨天", highlight: false },
-  { company: "星辰智能科技有限公司", type: "系统设计", time: "2天前", highlight: true },
-  { company: "美团", type: "基础知识", time: "3天前", highlight: false },
-];
-
-const FALLBACK_SAMPLE_QUESTIONS: InterviewQuestionItem[] = [
-  {
-    id: "sample-1",
-    company_name: "星辰智能科技有限公司",
-    job_title: "AI Agent 应用开发实习生",
-    interview_round: "first",
-    question_type: "project",
-    question_text:
-      "在你的简历推荐系统项目中，你如何避免大模型抽取岗位门槛时出现胡编乱造？如果遇到跨平台标点格式或换行差异，怎么准确定位回原公告里的那句话？",
-    answer_hint:
-      "先说明不能让模型自己判断抽取是否可信，而是由后置程序按原文精确子串匹配，再对全半角符号与空格做归一化并映射回原文位置；无法完全对上的条件只标为“待确认”，避免误删合适岗位。",
-    credits_awarded: 2,
-    status: "published",
-    created_at: "2026-12-16T10:00:00Z",
-  },
-  {
-    id: "sample-2",
-    company_name: "星辰智能科技有限公司",
-    job_title: "后端研发实习生",
-    interview_round: "second",
-    question_type: "system_design",
-    question_text:
-      "当关键词检索索引需要在低配服务器上定时刷新，同时外部重排服务偶尔出现超时或限流时，如何设计缓存替换与降级链路，保证线上推荐稳定且内存不溢出？",
-    answer_hint:
-      "数据库事务提交后再触发异步锁串行构建新索引，构建完成立刻替换引用并释放旧索引内存；外部服务设置短超时并捕获限流状态码，异常时无缝回退到基础融合排序，同时在界面温和提示用户。",
-    credits_awarded: 2,
-    status: "published",
-    created_at: "2026-12-12T10:00:00Z",
-  },
-  {
-    id: "sample-3",
-    company_name: "星辰智能科技有限公司",
-    job_title: "算法工程实习生",
-    interview_round: "first",
-    question_type: "algorithm",
-    question_text:
-      "给出一组带时间戳和多个来源标识的岗位列表，要求按有效发布时间取最新一条合并并支持滑窗统计最近 7 天在招岗位，如何写空间复杂度最优的归并去重方案？",
-    answer_hint:
-      "可使用哈希表按唯一业务键维护最大发布时间戳，再结合双指针或按自然日桶聚合完成 7 天滑窗统计，时间复杂度 O(n)。",
-    credits_awarded: 2,
-    status: "published",
-    created_at: "2026-12-08T10:00:00Z",
-  },
-];
 
 function useCountUp(target: number, reduced: boolean | null): number {
   const [val, setVal] = useState(reduced ? target : 0);
@@ -216,23 +95,48 @@ export function InterviewHubPage({
 
   const selectedCompany = searchParams.get("company")?.trim() || null;
 
-  // Overview search
+  // Real in-DB overview state
+  const [overviewData, setOverviewData] =
+    useState<InterviewHubOverviewResponse | null>(null);
+  const [loadingOverview, setLoadingOverview] = useState(true);
+
+  // Search keyword on overview
   const [overviewQuery, setOverviewQuery] = useState("");
 
-  // Company bank states
+  // Company question bank detail states
   const [loadingBank, setLoadingBank] = useState(false);
   const [questions, setQuestions] = useState<InterviewQuestionItem[]>([]);
   const [roundFilter, setRoundFilter] = useState<"all" | InterviewRound>("all");
-  const [typeFilter, setTypeFilter] = useState<"all" | InterviewQuestionType>("all");
+  const [typeFilter, setTypeFilter] =
+    useState<"all" | InterviewQuestionType>("all");
   const [detailSearch, setDetailSearch] = useState("");
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
 
   const freeDailyRemaining = profile?.free_daily_advanced_remaining ?? 1;
 
-  const statCompanies = useCountUp(58, reduced);
-  const statQuestions = useCountUp(420, reduced);
-  const statRecent = useCountUp(86, reduced);
+  // Fetch real aggregated overview from backend
+  const loadOverview = useCallback(async () => {
+    try {
+      setLoadingOverview(true);
+      const data = await api.getInterviewOverview();
+      setOverviewData(data);
+    } catch (err) {
+      console.error("Failed to load interview overview:", err);
+    } finally {
+      setLoadingOverview(false);
+    }
+  }, []);
 
+  useEffect(() => {
+    void loadOverview();
+  }, [loadOverview, refreshToken]);
+
+  // Animated counters directly bound to real DB aggregation
+  const statCompanies = useCountUp(overviewData?.company_count ?? 0, reduced);
+  const statQuestions = useCountUp(overviewData?.question_count ?? 0, reduced);
+  const statRecent = useCountUp(overviewData?.recent_30d_count ?? 0, reduced);
+
+  // Fetch company question bank strictly from real database
   useEffect(() => {
     if (!selectedCompany) return;
     let cancelled = false;
@@ -246,24 +150,14 @@ export function InterviewHubPage({
       .then((res) => {
         if (cancelled) return;
         const live = res.interview_questions ?? [];
-        const merged =
-          live.length > 0
-            ? live
-            : FALLBACK_SAMPLE_QUESTIONS.map((q) => ({
-                ...q,
-                company_name: selectedCompany,
-              }));
-        setQuestions(merged);
-        setExpandedIds(merged[0] ? new Set([merged[0].id]) : new Set());
+        setQuestions(live);
+        setExpandedIds(live[0] ? new Set([live[0].id]) : new Set());
       })
-      .catch(() => {
+      .catch((err) => {
         if (cancelled) return;
-        const fallback = FALLBACK_SAMPLE_QUESTIONS.map((q) => ({
-          ...q,
-          company_name: selectedCompany,
-        }));
-        setQuestions(fallback);
-        setExpandedIds(new Set([fallback[0].id]));
+        console.error("Failed to load company detail questions:", err);
+        setQuestions([]);
+        setExpandedIds(new Set());
       })
       .finally(() => {
         if (!cancelled) setLoadingBank(false);
@@ -277,8 +171,10 @@ export function InterviewHubPage({
   const filteredQuestions = useMemo(() => {
     const q = detailSearch.trim().toLowerCase();
     return questions.filter((item) => {
-      if (roundFilter !== "all" && item.interview_round !== roundFilter) return false;
-      if (typeFilter !== "all" && item.question_type !== typeFilter) return false;
+      if (roundFilter !== "all" && item.interview_round !== roundFilter)
+        return false;
+      if (typeFilter !== "all" && item.question_type !== typeFilter)
+        return false;
       if (
         q &&
         !item.question_text.toLowerCase().includes(q) &&
@@ -303,15 +199,37 @@ export function InterviewHubPage({
     });
   };
 
-  if (!selectedCompany) {
+  // Group real companies by category or display in a consolidated list
+  const allCompanies = useMemo(() => {
+    return overviewData?.companies ?? [];
+  }, [overviewData]);
+
+  const filteredCompanies = useMemo(() => {
     const q = overviewQuery.trim().toLowerCase();
+    if (!q) return allCompanies;
+    return allCompanies.filter(
+      (c) =>
+        c.company_name.toLowerCase().includes(q) ||
+        c.normalized_company_name.toLowerCase().includes(q) ||
+        (c.category && c.category.toLowerCase().includes(q)),
+    );
+  }, [allCompanies, overviewQuery]);
+
+  const latestShares = useMemo(() => {
+    return overviewData?.latest_shares ?? [];
+  }, [overviewData]);
+
+  if (!selectedCompany) {
+    const q = overviewQuery.trim();
+    const hasSearchQuery = Boolean(q);
+
     return (
-      <div className="flex flex-col min-h-[100dvh] bg-[#F7F8FA]">
+      <div className="flex flex-col min-h-full bg-[#F7F8FA]">
         {/* Top white overview header */}
-        <div className="bg-white border-b border-[#E5E7EB] px-4 sm:px-8 pt-5 sm:pt-7 pb-5 sm:pb-6 flex flex-col gap-4 sm:gap-5">
-          <div className="flex flex-wrap items-center justify-between gap-5 max-w-[1220px] w-full mx-auto">
+        <div className="bg-white border-b border-[#E5E7EB] px-4 md:px-6 pt-3.5 pb-4 flex flex-col gap-4 sm:gap-5">
+          <div className="flex flex-wrap items-center justify-between gap-5 md:min-h-[72px] max-w-[1220px] w-full mx-auto">
             <div className="flex flex-col gap-1">
-              <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+              <h1 className="text-lg sm:text-xl md:text-[22px] lg:text-2xl font-bold tracking-tight text-[#0F172A]">
                 真实面试题库
               </h1>
               <p className="text-xs text-slate-500">
@@ -360,146 +278,207 @@ export function InterviewHubPage({
               <Input
                 value={overviewQuery}
                 onChange={(e) => setOverviewQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && overviewQuery.trim()) {
-                    openCompany(overviewQuery.trim());
-                  }
-                }}
-                placeholder="搜索公司名称直达真题库，回车可查任意企业…"
+                placeholder="搜索已收录的企业或面试真题..."
                 className="pl-10 h-11 rounded-xl bg-[#F7F8FA] text-xs"
               />
             </div>
 
+            {/* Real latest shares ticker */}
             <div className="flex items-center gap-2 overflow-x-auto pb-0.5 text-xs">
               <span className="text-[11px] font-medium text-slate-400 shrink-0">
                 最新校友分享
               </span>
-              {LATEST_ALUMNI_SHARES.map((sh) => (
-                <button
-                  key={`${sh.company}-${sh.type}`}
-                  type="button"
-                  onClick={() => openCompany(sh.company)}
-                  className={cn(
-                    "px-3 py-1 rounded-full border whitespace-nowrap transition-colors active:scale-[0.97]",
-                    sh.highlight
-                      ? "bg-mint-50 border-mint-500/40 text-ink-800"
-                      : "bg-[#F7F8FA] border-[#E5E7EB] text-slate-700 hover:bg-slate-100",
-                  )}
-                >
-                  <strong className="text-slate-900">
-                    {sh.company.replace("科技有限公司", "")}
-                  </strong>{" "}
-                  · {sh.type} · {sh.time}
-                </button>
-              ))}
+              {latestShares.length > 0 ? (
+                latestShares.map((sh) => (
+                  <button
+                    key={sh.id}
+                    type="button"
+                    onClick={() => openCompany(sh.company_name)}
+                    className="px-3 py-1 rounded-full border whitespace-nowrap transition-colors active:scale-[0.97] bg-mint-50/80 border-mint-500/35 text-ink-800 hover:bg-mint-100/70"
+                  >
+                    <strong className="text-slate-900">
+                      {sh.company_name.replace("科技有限公司", "").replace("有限责任公司", "")}
+                    </strong>{" "}
+                    · {TYPE_LABELS[sh.question_type] || sh.question_type} ·{" "}
+                    {sh.relative_time}
+                  </button>
+                ))
+              ) : (
+                <span className="text-slate-400 text-[11px]">
+                  暂无最新面经分享，欢迎成为首位校友贡献者
+                </span>
+              )}
             </div>
           </div>
         </div>
 
-        {/* Grouped company wall */}
-        <div className="p-8 max-w-[1220px] w-full mx-auto flex flex-col gap-8">
-          {COMPANY_GROUPS.map((group) => {
-            const matchFeatured = !q || group.featured.name.toLowerCase().includes(q);
-            const matchedOthers = q
-              ? group.others.filter((o) => o.name.toLowerCase().includes(q))
-              : group.others;
-            if (!matchFeatured && matchedOthers.length === 0) return null;
+        {/* Real in-DB company cards wall */}
+        <div className="p-4 sm:p-6 md:p-8 max-w-[1220px] w-full mx-auto flex flex-col gap-6">
+          {loadingOverview ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              <Skeleton className="h-44 rounded-2xl" />
+              <Skeleton className="h-44 rounded-2xl" />
+              <Skeleton className="h-44 rounded-2xl" />
+            </div>
+          ) : allCompanies.length === 0 ? (
+            /* Database completely empty */
+            <div className="bg-white rounded-2xl border border-[#E5E7EB] p-12 text-center flex flex-col items-center justify-center gap-4 max-w-lg mx-auto my-8">
+              <div className="w-12 h-12 rounded-2xl bg-mint-50 flex items-center justify-center text-mint-600">
+                <Building2 className="w-6 h-6" />
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <h3 className="text-base font-bold text-slate-900">
+                  当前题库暂无已收录真题
+                </h3>
+                <p className="text-xs text-slate-500 leading-relaxed">
+                  分享你经历过的面试真题，不仅能即时获得 +2 点数，还能为更多校友照亮求职之路。
+                </p>
+              </div>
+              <Button
+                size="pill"
+                onClick={() => onShareQuestion()}
+                className="font-semibold active:scale-[0.98]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>分享首道真题（+2 点数）</span>
+              </Button>
+            </div>
+          ) : filteredCompanies.length === 0 ? (
+            /* Search yielded no real company */
+            <div className="bg-white rounded-2xl border border-dashed border-[#E5E7EB] p-10 text-center flex flex-col items-center justify-center gap-4 max-w-md mx-auto my-6">
+              <div className="w-10 h-10 rounded-xl bg-slate-100 flex items-center justify-center text-slate-400">
+                <Search className="w-5 h-5" />
+              </div>
+              <div className="flex flex-col gap-1">
+                <h3 className="text-sm font-bold text-slate-900">
+                  暂未收录「{q}」的真实面经
+                </h3>
+                <p className="text-xs text-slate-500">
+                  你可以率先分享该企业的真实面试题，收录后可获 +2 点数
+                </p>
+              </div>
+              <Button
+                size="sm"
+                onClick={() => onShareQuestion(q)}
+                className="rounded-xl text-xs font-semibold active:scale-[0.98]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>去分享「{q}」的首道真题 (+2 点数)</span>
+              </Button>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-6">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-bold text-slate-900">
+                  {hasSearchQuery ? `匹配企业（${filteredCompanies.length} 家）` : "已收录真题企业"}
+                </h2>
+                <span className="text-[11px] text-slate-400">
+                  点击企业卡片直达真题库并一键生成备考突击包
+                </span>
+              </div>
 
-            return (
-              <section key={group.id} className="flex flex-col gap-3.5">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-sm font-bold text-slate-900">
-                    {group.title}
-                  </h2>
-                  <span className="text-[11px] text-slate-400">
-                    {group.subtitle}
-                  </span>
-                </div>
+              {/* Grid: First company as featured mint banner card if not searching, or uniform grid */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {filteredCompanies.map((comp, idx) => {
+                  const isFeatured = idx === 0 && !hasSearchQuery;
+                  const updatedText = new Date(comp.latest_updated_at).toLocaleDateString("zh-CN");
 
-                <div className="flex flex-col lg:flex-row gap-4 items-stretch">
-                  {matchFeatured && (
-                    <motion.button
-                      type="button"
-                      whileHover={reduced ? undefined : { y: -3 }}
-                      transition={{ duration: 0.2 }}
-                      onClick={() => openCompany(group.featured.name)}
-                      className="lg:w-[400px] shrink-0 text-left rounded-2xl mint-gradient border border-emerald-200/80 p-6 flex flex-col justify-between gap-6 transition-shadow hover:shadow-[0_10px_28px_rgba(3,26,22,0.06)]"
-                    >
-                      <div className="flex flex-col gap-3.5">
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-3">
-                            <CompanyAvatar name={group.featured.name} size="md" />
-                            <span className="text-lg font-bold text-ink-900">
-                              {group.featured.name.replace("科技有限公司", "")}
+                  if (isFeatured) {
+                    return (
+                      <motion.button
+                        key={comp.company_name}
+                        type="button"
+                        whileHover={reduced ? undefined : { y: -3 }}
+                        transition={{ duration: 0.2 }}
+                        onClick={() => openCompany(comp.company_name)}
+                        className="sm:col-span-2 lg:col-span-3 text-left rounded-2xl mint-gradient border border-emerald-200/80 p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-5 transition-shadow hover:shadow-[0_10px_28px_rgba(3,26,22,0.06)]"
+                      >
+                        <div className="flex items-center gap-4 min-w-0">
+                          <CompanyAvatar name={comp.company_name} size="lg" />
+                          <div className="flex flex-col gap-1 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2.5">
+                              <span className="text-lg font-bold text-ink-900 truncate">
+                                {comp.company_name}
+                              </span>
+                              <span className="px-2 py-0.5 rounded-full bg-white/80 text-emerald-800 text-[10px] font-semibold border border-emerald-200/60">
+                                最新更新
+                              </span>
+                            </div>
+                            <span className="text-xs text-slate-600 line-clamp-1">
+                              {comp.desc || `已收录 ${comp.question_count} 道校招面试真题`}
+                            </span>
+                            <span className="text-[11px] text-slate-400 pt-0.5">
+                              收录于 {updatedText}
+                              {(comp.active_job_count ?? 0) > 0 && ` · 在招岗位 ${comp.active_job_count} 个`}
                             </span>
                           </div>
-                          <span className="text-[11px] text-slate-500">
-                            {group.featured.updated}
-                          </span>
                         </div>
-                        <p className="text-xs leading-relaxed text-slate-600">
-                          {group.featured.desc}
-                        </p>
-                      </div>
 
-                      <div className="flex items-end gap-10">
-                        <div className="flex flex-col">
-                          <span className="text-2xl font-bold text-ink-900">
-                            {group.featured.count}
-                          </span>
-                          <span className="text-[10px] font-medium text-slate-500">
-                            累计真题
-                          </span>
-                        </div>
-                        {group.featured.recentAdd && (
+                        <div className="flex items-center gap-6 sm:shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-emerald-200/60">
                           <div className="flex flex-col">
-                            <span className="text-2xl font-bold text-emerald-600">
-                              +{group.featured.recentAdd}
+                            <span className="text-2xl font-bold text-ink-900">
+                              {comp.question_count}
                             </span>
                             <span className="text-[10px] font-medium text-slate-500">
-                              近30天新增
+                              真实真题
                             </span>
                           </div>
-                        )}
-                      </div>
-                    </motion.button>
-                  )}
-
-                  <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                    {matchedOthers.map((comp) => (
-                      <motion.button
-                        key={comp.name}
-                        type="button"
-                        whileHover={reduced ? undefined : { y: -2 }}
-                        transition={{ duration: 0.18 }}
-                        onClick={() => openCompany(comp.name)}
-                        className="text-left rounded-2xl bg-white border border-[#E5E7EB] hover:border-mint-500/70 p-4 flex flex-col justify-between gap-3 transition-all"
-                      >
-                        <div className="flex items-center gap-3">
-                          <CompanyAvatar name={comp.name} size="sm" />
-                          <div className="flex flex-col min-w-0">
-                            <span className="text-sm font-semibold text-slate-900 truncate">
-                              {comp.name}
-                            </span>
-                            <span className="text-[11px] text-slate-400">
-                              {comp.updated}
-                            </span>
-                          </div>
-                        </div>
-                        <div className="flex items-center justify-between text-xs pt-1">
-                          <span className="text-slate-600">
-                            <strong className="text-slate-900">{comp.count}</strong>{" "}
-                            道真题
-                          </span>
-                          <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+                          {comp.recent_30d_count > 0 && (
+                            <div className="flex flex-col">
+                              <span className="text-2xl font-bold text-emerald-600">
+                                +{comp.recent_30d_count}
+                              </span>
+                              <span className="text-[10px] font-medium text-slate-500">
+                                近30天新增
+                              </span>
+                            </div>
+                          )}
+                          <ChevronRight className="h-5 w-5 text-emerald-700 hidden sm:block" />
                         </div>
                       </motion.button>
-                    ))}
-                  </div>
-                </div>
-              </section>
-            );
-          })}
+                    );
+                  }
+
+                  return (
+                    <motion.button
+                      key={comp.company_name}
+                      type="button"
+                      whileHover={reduced ? undefined : { y: -2 }}
+                      transition={{ duration: 0.18 }}
+                      onClick={() => openCompany(comp.company_name)}
+                      className="text-left rounded-2xl bg-white border border-[#E5E7EB] hover:border-mint-500/70 p-4 flex flex-col justify-between gap-3.5 transition-all shadow-sm hover:shadow-md"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <CompanyAvatar name={comp.company_name} size="sm" />
+                        <div className="flex flex-col min-w-0 flex-1">
+                          <span className="text-sm font-semibold text-slate-900 truncate">
+                            {comp.company_name}
+                          </span>
+                          <span className="text-[11px] text-slate-400">
+                            {updatedText}
+                            {(comp.active_job_count ?? 0) > 0 && ` · ${comp.active_job_count}个岗位`}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between text-xs pt-1 border-t border-slate-100">
+                        <div className="flex items-center gap-2">
+                          <span className="text-slate-600">
+                            <strong className="text-slate-900 font-bold">{comp.question_count}</strong> 道真题
+                          </span>
+                          {comp.recent_30d_count > 0 && (
+                            <span className="text-emerald-600 font-medium text-[11px]">
+                              (+{comp.recent_30d_count}新)
+                            </span>
+                          )}
+                        </div>
+                        <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+                      </div>
+                    </motion.button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -507,8 +486,8 @@ export function InterviewHubPage({
 
   /* Company question bank detail view */
   return (
-    <div className="flex flex-col min-h-[100dvh] bg-[#F7F8FA]">
-      <header className="sticky top-14 md:top-0 z-20 bg-white/95 backdrop-blur-sm border-b border-[#E5E7EB] px-4 sm:px-8 py-3 sm:py-3.5 flex flex-wrap items-center justify-between gap-3">
+    <div className="flex flex-col min-h-full bg-[#F7F8FA]">
+      <header className="sticky top-14 md:top-[var(--workspace-top-offset)] lg:top-0 z-20 bg-white/95 backdrop-blur-sm border-b border-[#E2ECE8] px-4 md:px-6 py-3 md:py-3.5 md:min-h-[72px] flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2 text-xs">
           <button
             type="button"
@@ -527,7 +506,7 @@ export function InterviewHubPage({
         )}
       </header>
 
-      <div className="p-7 max-w-[1160px] w-full mx-auto flex flex-col gap-5">
+      <div className="p-4 sm:p-6 md:p-7 max-w-[1160px] w-full mx-auto flex flex-col gap-5">
         {/* Company mint banner */}
         <section className="rounded-2xl mint-gradient border border-emerald-200/80 p-6 flex flex-wrap items-center justify-between gap-5">
           <div className="flex items-center gap-4 min-w-0">
@@ -557,6 +536,7 @@ export function InterviewHubPage({
               <span>分享一道该司面试题（+2 点数）</span>
             </Button>
             <Button
+              disabled={questions.length === 0}
               onClick={() =>
                 onAskCopilot({
                   actionType: "interview_sprint",
@@ -665,8 +645,17 @@ export function InterviewHubPage({
             <Skeleton className="h-44 rounded-2xl" />
           </div>
         ) : filteredQuestions.length === 0 ? (
-          <div className="bg-white rounded-2xl border border-[#E5E7EB] p-12 text-center text-xs text-slate-500">
-            当前筛选条件下暂无面试题，试试切换筛选或分享一道你遇到的真题。
+          <div className="bg-white rounded-2xl border border-[#E5E7EB] p-12 text-center flex flex-col items-center justify-center gap-3 text-xs text-slate-500">
+            <p>该企业暂无匹配的真实面试题。</p>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => onShareQuestion(selectedCompany)}
+              className="mt-1"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>成为第一位分享该司面经的校友 (+2 点数)</span>
+            </Button>
           </div>
         ) : (
           <div className="flex flex-col gap-4">
@@ -736,7 +725,7 @@ export function InterviewHubPage({
                   )}
 
                   <div className="pt-3 border-t border-[#E5E7EB]/80 flex flex-wrap items-center justify-between gap-3 text-xs">
-                    <span className="text-slate-400">匿名校友分享</span>
+                    <span className="text-slate-400">真实校友分享</span>
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
@@ -744,7 +733,7 @@ export function InterviewHubPage({
                           onAskCopilot({
                             actionType: "question_star",
                             companyName: selectedCompany,
-                            questionId: q.id.startsWith("sample-") ? undefined : q.id,
+                            questionId: q.id,
                             questionText: q.question_text,
                             resumeId: activeResumeId,
                             prompt: q.question_text,
@@ -762,7 +751,7 @@ export function InterviewHubPage({
                           onAskCopilot({
                             actionType: "mock_interview",
                             companyName: selectedCompany,
-                            questionId: q.id.startsWith("sample-") ? undefined : q.id,
+                            questionId: q.id,
                             questionText: q.question_text,
                             resumeId: activeResumeId,
                             autoSend: false,

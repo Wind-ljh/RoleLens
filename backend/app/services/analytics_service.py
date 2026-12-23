@@ -56,8 +56,23 @@ _BOT_UA_RE = re.compile(
 )
 
 
+_UUID_SEG_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+_NUMERIC_SEG_RE = re.compile(r"^\d+$")
+_HEX_TOKEN_SEG_RE = re.compile(r"^[0-9a-fA-F]{16,}$")
+
+_DETAIL_ROUTE_TEMPLATES: tuple[tuple[str, str], ...] = (
+    ("/jobs/", "/jobs/:id"),
+    ("/interviews/", "/interviews/:id"),
+    ("/companies/", "/companies/:name"),
+    ("/resume/", "/resume/:id"),
+    ("/resumes/", "/resume/:id"),
+)
+
+
 def normalize_track_path(raw_path: str) -> str:
-    """Normalize URL pathname for aggregation: strip query/hash, ensure leading slash."""
+    """Normalize URL pathname for aggregation and collapse dynamic detail segments."""
     path = (raw_path or "").strip()
     if "?" in path:
         path = path.split("?", 1)[0]
@@ -65,11 +80,31 @@ def normalize_track_path(raw_path: str) -> str:
         path = path.split("#", 1)[0]
     if not path:
         return "/"
+    path = re.sub(r"/{2,}", "/", path)
     if not path.startswith("/"):
         path = f"/{path}"
     if len(path) > 1 and path.endswith("/"):
         path = path.rstrip("/")
-    return path[:255]
+
+    lower_path = path.lower()
+    for prefix, template in _DETAIL_ROUTE_TEMPLATES:
+        if lower_path.startswith(prefix) and len(path) > len(prefix):
+            return template
+
+    # Generic dynamic segment collapse for any other route (UUID / integer / long hex ID)
+    segments = path.split("/")
+    collapsed = [
+        ":id"
+        if seg
+        and (
+            _UUID_SEG_RE.match(seg)
+            or _NUMERIC_SEG_RE.match(seg)
+            or _HEX_TOKEN_SEG_RE.match(seg)
+        )
+        else seg
+        for seg in segments
+    ]
+    return "/".join(collapsed)[:255] or "/"
 
 
 def is_ignored_path(path: str) -> bool:

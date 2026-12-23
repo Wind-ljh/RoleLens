@@ -514,14 +514,14 @@ export function ResumeProfilePage({
     Math.max(0, freeDailyBasicLimit - (profile?.daily_llm_calls ?? 0));
 
   return (
-    <div className="flex flex-col min-h-[100dvh] lg:h-[100dvh] lg:overflow-hidden">
+    <div className="flex-1 min-h-0 flex flex-col min-h-full lg:min-h-0 lg:overflow-hidden">
       {/* Header */}
-      <header className="sticky top-14 md:top-0 z-20 bg-white/95 backdrop-blur-sm border-b border-[#E5E7EB] px-4 sm:px-7 py-3.5 sm:py-4 flex flex-wrap items-center justify-between gap-3 shrink-0">
-        <div className="flex flex-col gap-0.5">
-          <h1 className="text-base font-bold tracking-tight text-slate-900">
+      <header className="sticky top-14 md:top-[var(--workspace-top-offset)] lg:top-0 z-20 bg-white/95 backdrop-blur-sm border-b border-[#E2ECE8] px-4 md:px-6 py-3 md:py-3.5 md:min-h-[72px] flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div className="flex flex-col gap-0.5 min-w-0">
+          <h1 className="text-lg sm:text-xl md:text-[22px] lg:text-2xl font-bold tracking-tight text-[#0F172A] truncate">
             多版本简历管理与长期求职画像
           </h1>
-          <span className="text-xs text-slate-500">
+          <span className="text-xs text-slate-500 truncate">
             管理多份定向简历，随时校对解析内容，并维护求职偏好与账户额度
           </span>
         </div>
@@ -660,7 +660,7 @@ export function ResumeProfilePage({
         )}
         <div className="flex flex-col lg:grid lg:grid-cols-[minmax(0,1fr)_388px] lg:h-full lg:min-h-0 gap-5 items-start">
           {/* Left/Middle column: independent scroll on desktop */}
-          <div className="w-full lg:h-full lg:min-h-0 lg:overflow-y-auto lg:pr-1.5 flex flex-col gap-5 min-w-0">
+          <div className="w-full lg:h-full lg:min-h-0 lg:overflow-y-auto lg:overscroll-contain lg:pr-1.5 flex flex-col gap-5 min-w-0">
           {/* Multi-version resume list */}
           <section className="bg-white rounded-2xl border border-[#E5E7EB] p-5 flex flex-col gap-3.5">
             <div className="flex items-center justify-between">
@@ -1093,7 +1093,7 @@ export function ResumeProfilePage({
         </div>
 
           {/* Right column: independent scroll, compact natural height (no stretched empty void) */}
-          <aside className="w-full lg:h-full lg:min-h-0 lg:overflow-y-auto lg:pr-1 flex flex-col gap-4 items-stretch">
+          <aside className="w-full lg:h-full lg:min-h-0 lg:overflow-y-auto lg:overscroll-contain lg:pr-1 flex flex-col gap-4 items-stretch">
           {/* Independent DeliveryContactCard (strictly localStorage) */}
           <section className="bg-white rounded-2xl border border-[#E5E7EB] p-4 flex flex-col gap-3">
             <div className="flex items-center justify-between border-b border-[#E5E7EB] pb-2.5">

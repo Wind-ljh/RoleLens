@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useState, type MutableRefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+} from "react";
 import { useNavigate } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import {
@@ -7,6 +14,7 @@ import {
   ChevronUp,
   FileText,
   Info,
+  Loader2,
   Plus,
   Search,
   SlidersHorizontal,
@@ -18,14 +26,18 @@ import {
 import type {
   CopilotActionType,
   JobListItem,
+  RecommendationItem,
   RecommendationResponse,
   ResumeSummary,
   SearchContextPatch,
   SkillGapResponse,
+  SourceWaterlineItem,
   SourceWaterlineResponse,
   UserProfile,
 } from "@/types/api";
 import { api } from "@/lib/api";
+import { JOB_CATEGORY_LABELS } from "@/lib/jobTaxonomy";
+import { useMainScroll } from "@/components/AppLayout";
 import { Button } from "@/components/ui/button";
 import {
   Collapsible,
@@ -61,22 +73,14 @@ const PUBLISH_WINDOWS: ReadonlyArray<{ value: string; label: string }> = [
   { value: "30", label: "近 30 天" },
 ];
 
-const FALLBACK_CATEGORY_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
-  { value: "tech_rd", label: "技术研发" },
-  { value: "product_design", label: "产品与设计" },
-  { value: "ops_marketing", label: "运营与市场" },
-  { value: "finance_accounting", label: "金融与财会" },
-  { value: "legal_hr_admin", label: "法务、人力与职能" },
-  { value: "engineering_mfg", label: "工程与制造" },
-  { value: "education_research", label: "教育与科研" },
-  { value: "bio_pharma", label: "医药与生物" },
-  { value: "media_content", label: "传媒与内容" },
-  { value: "general_management", label: "综合管培与公共服务" },
-];
+const FALLBACK_CATEGORY_OPTIONS: ReadonlyArray<{ value: string; label: string }> =
+  Object.entries(JOB_CATEGORY_LABELS)
+    .filter(([value]) => value !== "uncategorized")
+    .map(([value, label]) => ({ value, label }));
 
 const RERANK_STAGE_MESSAGES: readonly string[] = [
-  "正在结合你的简历做深度语义精排，首次匹配约需 3～5 秒，后续翻页将秒级响应…",
-  "正在逐条核对学历、届别与核心技能原文依据…",
+  "正在结合你的简历做深度语义精排，首次匹配约需 2～3 秒，后续翻页秒级响应…",
+  "正在核对学历、届别与核心技能原文依据…",
   "正在整理最优匹配排序与亮点，马上呈现…",
 ];
 
@@ -90,6 +94,27 @@ function formatRelativeSync(iso: string | null): string {
   const diffHour = Math.floor(diffMin / 60);
   if (diffHour < 24) return `${diffHour} 小时前`;
   return `${Math.floor(diffHour / 24)} 天前`;
+}
+
+function getLatestSyncSources(sources: SourceWaterlineItem[]): SourceWaterlineItem[] {
+  const latestBySource = new Map<string, SourceWaterlineItem>();
+  for (const source of sources) {
+    const current = latestBySource.get(source.source_name);
+    if (!current) {
+      latestBySource.set(source.source_name, source);
+      continue;
+    }
+    const currentTime = current.last_success_at ? new Date(current.last_success_at).getTime() : 0;
+    const nextTime = source.last_success_at ? new Date(source.last_success_at).getTime() : 0;
+    if (nextTime > currentTime) latestBySource.set(source.source_name, source);
+  }
+  return Array.from(latestBySource.values())
+    .sort((a, b) => {
+      const aTime = a.last_success_at ? new Date(a.last_success_at).getTime() : 0;
+      const bTime = b.last_success_at ? new Date(b.last_success_at).getTime() : 0;
+      return bTime - aTime;
+    })
+    .slice(0, 2);
 }
 
 export interface JobFeedPageProps {
@@ -136,6 +161,7 @@ export function JobFeedPage({
 }: JobFeedPageProps) {
   const navigate = useNavigate();
   const { toast } = useToast();
+  const { scrollToTop, scrollContainerRef } = useMainScroll();
 
   // Filters
   const [keyword, setKeyword] = useState("");
@@ -148,6 +174,20 @@ export function JobFeedPage({
   // Data
   const [waterline, setWaterline] = useState<SourceWaterlineResponse | null>(null);
   const [recResponse, setRecResponse] = useState<RecommendationResponse | null>(null);
+  const [recItems, setRecItems] = useState<RecommendationItem[]>([]);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
+  const [isDesktopScroll, setIsDesktopScroll] = useState<boolean>(() =>
+    typeof window !== "undefined"
+      ? window.matchMedia("(min-width: 768px)").matches
+      : true,
+  );
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const gatedSectionRef = useRef<HTMLDivElement | null>(null);
+  const loadMoreInFlightRef = useRef(false);
+  const loadMoreAbortRef = useRef<AbortController | null>(null);
+  const lastRequestedOffsetRef = useRef<number>(0);
+  const recGenerationRef = useRef<number>(0);
   const [publicJobs, setPublicJobs] = useState<JobListItem[]>([]);
   const [publicTotal, setPublicTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -244,26 +284,42 @@ export function JobFeedPage({
 
   const publishedWithinDays = publishedWindow === "all" ? null : Number(publishedWindow);
 
-  const loadFeed = useCallback(async () => {
+  const loadFeed = useCallback(async (signal?: AbortSignal) => {
+    // Cancel any in-flight infinite-scroll request & reset locks for the new query/resume
+    recGenerationRef.current += 1;
+    loadMoreAbortRef.current?.abort();
+    loadMoreAbortRef.current = null;
+    loadMoreInFlightRef.current = false;
+    lastRequestedOffsetRef.current = 0;
+    setLoadingMore(false);
+    setLoadMoreError(null);
+
     setLoading(true);
     setErrorMsg(null);
     try {
       if (mode === "recommended") {
         if (!activeResumeId) {
           setRecResponse(null);
-          setLoading(false);
+          setRecItems([]);
+          if (!signal?.aborted) setLoading(false);
           return;
         }
-        const res = await api.recommend({
-          resume_id: activeResumeId,
-          top_k: 20,
-          city: city.trim() || null,
-          category: category === "all" ? null : category,
-          source_platform: sourcePlatform === "all" ? null : sourcePlatform,
-          keyword: debouncedKeyword || null,
-          published_within_days: publishedWithinDays,
-        });
+        const res = await api.recommend(
+          {
+            resume_id: activeResumeId,
+            top_k: 20,
+            offset: 0,
+            city: city.trim() || null,
+            category: category === "all" ? null : category,
+            source_platform: sourcePlatform === "all" ? null : sourcePlatform,
+            keyword: debouncedKeyword || null,
+            published_within_days: publishedWithinDays,
+          },
+          signal,
+        );
+        if (signal?.aborted) return;
         setRecResponse(res);
+        setRecItems(res.primary_items ?? []);
         if (
           lastLoadedMatchingVersionRef &&
           matchingVersion > lastLoadedMatchingVersionRef.current
@@ -275,21 +331,30 @@ export function JobFeedPage({
           });
         }
       } else {
-        const res = await api.listJobs({
-          page,
-          page_size: 15,
-          source_platform: sourcePlatform === "all" ? null : sourcePlatform,
-          category: category === "all" ? null : category,
-          keyword: debouncedKeyword || null,
-          published_within_days: publishedWithinDays,
-        });
+        const res = await api.listJobs(
+          {
+            page,
+            page_size: 15,
+            source_platform: sourcePlatform === "all" ? null : sourcePlatform,
+            category: category === "all" ? null : category,
+            keyword: debouncedKeyword || null,
+            published_within_days: publishedWithinDays,
+          },
+          signal,
+        );
+        if (signal?.aborted) return;
         setPublicJobs(res.items);
         setPublicTotal(res.total);
       }
     } catch (err) {
+      if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+        return;
+      }
       setErrorMsg(err instanceof Error ? err.message : "加载岗位失败，请稍后重试");
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) {
+        setLoading(false);
+      }
     }
   }, [
     mode,
@@ -306,8 +371,31 @@ export function JobFeedPage({
   ]);
 
   useEffect(() => {
-    void loadFeed();
+    const controller = new AbortController();
+    void loadFeed(controller.signal);
+    return () => {
+      controller.abort();
+      loadMoreAbortRef.current?.abort();
+      loadMoreAbortRef.current = null;
+      loadMoreInFlightRef.current = false;
+    };
   }, [loadFeed]);
+
+  // Track md+ breakpoint so IntersectionObserver binds `<main>` on desktop and `window` on mobile
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return;
+    }
+    const mq = window.matchMedia("(min-width: 768px)");
+    const sync = () => setIsDesktopScroll(mq.matches);
+    sync();
+    if (typeof mq.addEventListener === "function") {
+      mq.addEventListener("change", sync);
+      return () => mq.removeEventListener("change", sync);
+    }
+    mq.addListener(sync);
+    return () => mq.removeListener(sync);
+  }, []);
 
   const activeResume = useMemo(
     () => resumes.find((r) => r.id === activeResumeId) ?? resumes[0] ?? null,
@@ -338,9 +426,10 @@ export function JobFeedPage({
     ];
     if (waterline?.categories && waterline.categories.length > 0) {
       for (const c of waterline.categories) {
+        if (c.code === "uncategorized" && c.active_job_count <= 0) continue;
         dynCats.push({
           value: c.code,
-          label: c.active_job_count > 0 ? `${c.label} (${c.active_job_count})` : c.label,
+          label: c.label,
         });
       }
     } else {
@@ -357,14 +446,165 @@ export function JobFeedPage({
   }, [waterline]);
 
   const visiblePrimaryItems = useMemo(
-    () =>
-      (recResponse?.primary_items ?? []).filter(
-        (it) => !dismissedIds.has(it.job_id),
-      ),
-    [recResponse, dismissedIds],
+    () => recItems.filter((it) => !dismissedIds.has(it.job_id)),
+    [recItems, dismissedIds],
   );
 
   const gatedItems = recResponse?.gated_out_items ?? [];
+  const totalPrimary = recResponse?.total_primary ?? recItems.length;
+  const totalMatched = recResponse?.total_matched ?? totalPrimary + gatedItems.length;
+  const hasMoreRec = Boolean(recResponse?.has_more && recItems.length < totalPrimary);
+
+  const handleLoadMoreRecommended = useCallback(
+    async (manualRetry = false) => {
+      if (
+        mode !== "recommended" ||
+        !activeResumeId ||
+        loading ||
+        !hasMoreRec ||
+        loadMoreInFlightRef.current
+      ) {
+        return;
+      }
+      if (!manualRetry && loadMoreError) {
+        return;
+      }
+      const nextOffset = recItems.length;
+      if (!manualRetry && nextOffset <= lastRequestedOffsetRef.current) {
+        return;
+      }
+
+      loadMoreInFlightRef.current = true;
+      lastRequestedOffsetRef.current = nextOffset;
+      setLoadingMore(true);
+      setLoadMoreError(null);
+
+      const ctrl = new AbortController();
+      loadMoreAbortRef.current = ctrl;
+      const gen = recGenerationRef.current;
+
+      try {
+        const res = await api.recommend(
+          {
+            resume_id: activeResumeId,
+            top_k: 20,
+            offset: nextOffset,
+            city: city.trim() || null,
+            category: category === "all" ? null : category,
+            source_platform: sourcePlatform === "all" ? null : sourcePlatform,
+            keyword: debouncedKeyword || null,
+            published_within_days: publishedWithinDays,
+          },
+          ctrl.signal,
+        );
+        if (ctrl.signal.aborted || gen !== recGenerationRef.current) {
+          return;
+        }
+        setRecResponse(res);
+        setRecItems((prev) => {
+          const seen = new Set(prev.map((it) => it.job_id));
+          const next = [...prev];
+          for (const it of res.primary_items ?? []) {
+            if (!seen.has(it.job_id)) {
+              seen.add(it.job_id);
+              next.push(it);
+            }
+          }
+          return next;
+        });
+      } catch (err) {
+        if (
+          ctrl.signal.aborted ||
+          gen !== recGenerationRef.current ||
+          (err instanceof DOMException && err.name === "AbortError")
+        ) {
+          return;
+        }
+        // Roll back cursor so manual retry can re-request this exact offset, while stopping auto-loops
+        lastRequestedOffsetRef.current = Math.max(0, nextOffset - 1);
+        const msg = err instanceof Error ? err.message : "网络波动，请稍后重试";
+        setLoadMoreError(msg);
+      } finally {
+        if (loadMoreAbortRef.current === ctrl) {
+          loadMoreAbortRef.current = null;
+        }
+        loadMoreInFlightRef.current = false;
+        if (gen === recGenerationRef.current && !ctrl.signal.aborted) {
+          setLoadingMore(false);
+        }
+      }
+    },
+    [
+      mode,
+      activeResumeId,
+      loading,
+      hasMoreRec,
+      loadMoreError,
+      recItems.length,
+      city,
+      category,
+      sourcePlatform,
+      debouncedKeyword,
+      publishedWithinDays,
+    ],
+  );
+
+  // Automatic infinite scroll for recommended mode only (public mode keeps classic pagination)
+  useEffect(() => {
+    if (
+      mode !== "recommended" ||
+      !activeResumeId ||
+      !hasMoreRec ||
+      loading ||
+      loadingMore ||
+      Boolean(loadMoreError) ||
+      gatedOpen
+    ) {
+      return;
+    }
+    const sentinel = sentinelRef.current;
+    if (!sentinel || typeof IntersectionObserver === "undefined") {
+      return;
+    }
+    const rootEl = isDesktopScroll ? scrollContainerRef.current : null;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          void handleLoadMoreRecommended(false);
+        }
+      },
+      {
+        root: rootEl,
+        rootMargin: "320px 0px",
+        threshold: 0,
+      },
+    );
+    observer.observe(sentinel);
+    return () => {
+      observer.disconnect();
+    };
+  }, [
+    mode,
+    activeResumeId,
+    hasMoreRec,
+    loading,
+    loadingMore,
+    loadMoreError,
+    gatedOpen,
+    isDesktopScroll,
+    scrollContainerRef,
+    handleLoadMoreRecommended,
+  ]);
+
+  const handleJumpToGated = useCallback(() => {
+    setGatedOpen(true);
+    window.requestAnimationFrame(() => {
+      gatedSectionRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "start",
+      });
+    });
+  }, []);
 
   const commonSkillGap = useMemo(() => {
     if (mode !== "recommended" || !skillGapState?.triggered || skillGapState.items.length === 0) {
@@ -470,6 +710,10 @@ export function JobFeedPage({
   };
 
   const totalPages = Math.max(1, Math.ceil(publicTotal / 15));
+  const latestSyncSources = useMemo(
+    () => getLatestSyncSources(waterline?.sources ?? []),
+    [waterline],
+  );
   const activeFilterCount =
     (mode === "recommended" && city.trim() ? 1 : 0) +
     (category !== "all" ? 1 : 0) +
@@ -483,8 +727,8 @@ export function JobFeedPage({
       return;
     }
     setRerankHintStep(0);
-    const t1 = window.setTimeout(() => setRerankHintStep(1), 1800);
-    const t2 = window.setTimeout(() => setRerankHintStep(2), 4000);
+    const t1 = window.setTimeout(() => setRerankHintStep(1), 900);
+    const t2 = window.setTimeout(() => setRerankHintStep(2), 2200);
     return () => {
       window.clearTimeout(t1);
       window.clearTimeout(t2);
@@ -492,23 +736,25 @@ export function JobFeedPage({
   }, [mode, loading, switchingResume]);
 
   return (
-    <div className="flex flex-col min-h-[100dvh]">
+    <div className="flex flex-col min-h-full">
       {/* Top sticky header bar */}
-      <header className="sticky top-14 md:top-0 z-30 bg-white/95 backdrop-blur-sm border-b border-[#E5E7EB] px-4 sm:px-6 py-3 sm:py-3.5 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
-        <div className="flex flex-wrap items-center gap-3 min-w-0">
-          <h1 className="text-[15px] sm:text-base font-semibold text-slate-900">
+      <header className="sticky top-14 md:top-[var(--workspace-top-offset)] z-30 bg-white/95 backdrop-blur-sm border-b border-[#E2ECE8] px-4 md:px-6 py-3 md:py-3.5 md:min-h-[72px] flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <h1 className="text-lg sm:text-xl md:text-[22px] lg:text-2xl font-bold tracking-tight text-[#0F172A] shrink-0">
             {mode === "recommended" ? "个性化推荐岗位" : "全部公开岗位"}
           </h1>
           {waterline && (
-            <div className="hidden xl:flex items-center gap-2 px-3 py-1 rounded-full bg-[#F7F8FA] border border-[#E5E7EB] text-[11px] text-slate-600">
-              <span className="w-1.5 h-1.5 rounded-full bg-mint-500" />
-              <span>已同步 {waterline.total_active_jobs} 个在招岗位</span>
-              {waterline.sources.slice(0, 2).map((src) => (
-                <span key={`${src.source_name}-${src.channel}`} className="text-slate-500">
-                  · {src.source_name === "swu_cqbys" ? "西南大学校招" : src.source_name === "swu_ncss" ? "SWU 实习" : "V2EX"}{" "}
-                  {formatRelativeSync(src.last_success_at)}
-                </span>
-              ))}
+            <div className="hidden lg:flex min-w-0 max-w-[340px] xl:max-w-[500px] 2xl:max-w-none items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#F3F8F6] border border-[#E2ECE8] text-[13px] text-slate-600">
+              <span className="w-2 h-2 shrink-0 rounded-full bg-mint-500" />
+              <span className="min-w-0 truncate">
+                <span>已同步 {waterline.total_active_jobs} 个在招岗位</span>
+                {latestSyncSources.map((src) => (
+                  <span key={src.source_name} className="text-slate-500">
+                    · {src.display_name || (src.source_name === "swu_cqbys" ? "西南大学校招" : src.source_name === "swu_ncss" ? "SWU 实习" : src.source_name === "v2ex_jobs" ? "V2EX" : src.source_name)}{" "}
+                    {formatRelativeSync(src.last_success_at)}
+                  </span>
+                ))}
+              </span>
             </div>
           )}
         </div>
@@ -529,9 +775,9 @@ export function JobFeedPage({
                 autoSend: false,
               });
             }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border border-mint-500/50 bg-mint-50/75 hover:bg-mint-50 text-xs font-semibold text-ink-800 transition-all active:scale-[0.98]"
+            className="inline-flex items-center gap-1.5 h-9 px-3 text-xs md:h-10 md:px-4 md:text-sm font-semibold shrink-0 rounded-full border border-mint-500/50 bg-mint-50/75 hover:bg-mint-50 text-ink-800 transition-all active:scale-[0.98]"
           >
-            <Sparkles className="h-3.5 w-3.5 text-emerald-600" />
+            <Sparkles className="h-3.5 w-3.5 md:h-4 md:w-4 text-emerald-600" />
             <span>问 AI 搜岗</span>
           </button>
 
@@ -541,7 +787,7 @@ export function JobFeedPage({
               <button
                 type="button"
                 disabled={switchingResume}
-                className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-[#E5E7EB] bg-white hover:bg-[#F7F8FA] text-xs font-medium text-slate-800 transition-colors active:scale-[0.98]"
+                className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-[#E2ECE8] bg-white hover:bg-[#F3F8F6] text-xs font-medium text-slate-800 transition-colors active:scale-[0.98] xl:hidden"
               >
                 <span
                   className={cn(
@@ -611,7 +857,7 @@ export function JobFeedPage({
               type="button"
               onClick={onOpenCreditsInfo}
               title="点击查看点数说明与消耗规则"
-              className="hidden sm:inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#E6FFF5] hover:bg-emerald-100/80 border border-emerald-200/80 text-xs font-semibold text-[#063D32] transition-colors active:scale-[0.98]"
+              className="hidden sm:inline-flex xl:hidden items-center gap-1 px-3 py-1.5 rounded-full bg-[#E6FFF5] hover:bg-emerald-100/80 border border-emerald-200/80 text-xs font-semibold text-[#063D32] transition-colors active:scale-[0.98]"
             >
               <span>
                 {profile?.role === "admin" || profile?.is_unlimited
@@ -622,15 +868,15 @@ export function JobFeedPage({
           )}
 
           {profile?.graduation_cohort && (
-            <span className="hidden sm:inline-flex px-3 py-1.5 rounded-full bg-[#F7F8FA] border border-[#E5E7EB] text-xs text-slate-700 font-medium">
-              {profile.graduation_cohort} 届
+            <span className="hidden sm:inline-flex xl:hidden px-3 py-1.5 rounded-full bg-[#F3F8F6] border border-[#E2ECE8] text-xs text-slate-700 font-medium">
+              {profile.graduation_cohort.replace(/届$/, "")} 届
               {profile.education_level ? ` · ${profile.education_level}` : ""}
             </span>
           )}
         </div>
       </header>
 
-      <div className="px-4 py-4 sm:p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] flex flex-col gap-3.5 sm:gap-4 max-w-[1220px] w-full mx-auto">
+      <div className="px-4 sm:px-5 py-4 sm:py-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] flex flex-col gap-3.5 sm:gap-4 w-full">
         {/* Graceful lightweight sorting fallback banner */}
         {mode === "recommended" && recResponse?.reranker_fallback && (
           <motion.div
@@ -652,7 +898,7 @@ export function JobFeedPage({
         )}
 
         {/* Linear hairline filter bar (collapsible on mobile so job cards appear above the fold) */}
-        <section className="bg-white rounded-xl border border-[#E5E7EB] p-2.5 sm:p-3 flex flex-col md:flex-row md:flex-wrap md:items-center gap-2.5">
+        <section className="bg-white rounded-xl border border-[#E2ECE8] p-2.5 sm:p-3 flex flex-col md:flex-row md:flex-wrap md:items-center gap-2.5 shadow-[0_4px_18px_rgba(4,108,78,0.03)]">
           <div className="flex items-center gap-2 w-full md:flex-1 md:min-w-[200px]">
             <div className="relative flex-1 min-w-0">
               <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
@@ -862,6 +1108,31 @@ export function JobFeedPage({
           </div>
         ) : mode === "recommended" && activeResumeId ? (
           <>
+            {/* Result summary bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-slate-600">
+              <div className="flex flex-wrap items-center gap-2">
+                <span>
+                  共匹配 <strong className="text-[#031A16] tabular-nums">{totalMatched}</strong> 个岗位
+                </span>
+                {gatedItems.length > 0 && (
+                  <span className="text-slate-400">
+                    （推荐 <strong className="text-slate-700 tabular-nums">{totalPrimary}</strong> 个 ·{" "}
+                    <button
+                      type="button"
+                      onClick={handleJumpToGated}
+                      className="text-red-600 hover:underline font-medium tabular-nums"
+                    >
+                      查看未通过 ({gatedItems.length}) ↓
+                    </button>
+                    ）
+                  </span>
+                )}
+              </div>
+              <span className="text-[11px] text-slate-500 tabular-nums">
+                已加载 {recItems.length} / {totalPrimary} 个
+              </span>
+            </div>
+
             {visiblePrimaryItems.length === 0 ? (
               <div className="bg-white rounded-2xl border border-[#E5E7EB] p-12 flex flex-col items-center gap-3 text-center">
                 <p className="text-sm font-semibold text-slate-800">
@@ -914,7 +1185,7 @@ export function JobFeedPage({
                     <RecommendedJobCard
                       key={item.job_id}
                       item={item}
-                      index={idx}
+                      index={idx % 20}
                       isSaved={savedIds.has(item.job_id)}
                       platformLabels={platformLabels}
                       onOpenEvidence={(jobId, scrollToApply) =>
@@ -935,11 +1206,47 @@ export function JobFeedPage({
                     />
                   ))}
                 </AnimatePresence>
+
+                {/* Infinite-scroll sentinel & compact status bar */}
+                <div
+                  ref={sentinelRef}
+                  className="py-3 flex items-center justify-center text-xs text-slate-400 min-h-[40px]"
+                >
+                  {loadingMore ? (
+                    <span className="inline-flex items-center gap-2 text-slate-500">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600" />
+                      <span className="tabular-nums">
+                        正在加载更多岗位…（已加载 {recItems.length} / {totalPrimary}）
+                      </span>
+                    </span>
+                  ) : loadMoreError ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleLoadMoreRecommended(true)}
+                      className="px-3.5 py-1.5 rounded-full border border-red-200 bg-red-50/70 hover:bg-red-50 text-red-700 text-xs font-medium transition-colors"
+                    >
+                      加载失败，点击重试
+                    </button>
+                  ) : hasMoreRec ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleLoadMoreRecommended(true)}
+                      className="text-slate-400 hover:text-slate-600 transition-colors tabular-nums"
+                    >
+                      继续下滑自动加载（剩余 {Math.max(0, totalPrimary - recItems.length)} 个）
+                    </button>
+                  ) : (
+                    <span className="tabular-nums">
+                      已展示全部 {recItems.length} 个推荐岗位
+                    </span>
+                  )}
+                </div>
               </div>
             )}
 
             {/* Collapsible gated-out section */}
             {gatedItems.length > 0 && (
+              <div ref={gatedSectionRef} className="scroll-mt-20">
               <Collapsible
                 open={gatedOpen}
                 onOpenChange={setGatedOpen}
@@ -992,11 +1299,20 @@ export function JobFeedPage({
                   })}
                 </CollapsibleContent>
               </Collapsible>
+              </div>
             )}
           </>
-        ) : (
+        ) : mode === "public" ? (
           /* Public jobs mode (never calls Reranker) */
           <div className="flex flex-col gap-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-slate-600">
+              <span>
+                共找到 <strong className="text-[#031A16] tabular-nums">{publicTotal}</strong> 个在招岗位
+              </span>
+              <span className="text-[11px] text-slate-500 tabular-nums">
+                第 {page} / {totalPages} 页
+              </span>
+            </div>
             {publicJobs.filter((j) => !dismissedIds.has(j.id)).length === 0 ? (
               <div className="bg-white rounded-2xl border border-[#E5E7EB] p-12 text-center text-xs text-slate-500">
                 暂无符合条件的公开岗位
@@ -1032,7 +1348,10 @@ export function JobFeedPage({
                   variant="outline"
                   size="sm"
                   disabled={page <= 1}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  onClick={() => {
+                    setPage((p) => Math.max(1, p - 1));
+                    scrollToTop("smooth");
+                  }}
                 >
                   上一页
                 </Button>
@@ -1043,14 +1362,17 @@ export function JobFeedPage({
                   variant="outline"
                   size="sm"
                   disabled={page >= totalPages}
-                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  onClick={() => {
+                    setPage((p) => Math.min(totalPages, p + 1));
+                    scrollToTop("smooth");
+                  }}
                 >
                   下一页
                 </Button>
               </div>
             </div>
           </div>
-        )}
+        ) : null}
       </div>
     </div>
   );

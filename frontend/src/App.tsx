@@ -461,7 +461,7 @@ function JobPilotShell() {
 
   if (authStatus === "loading") {
     return (
-      <div className="min-h-[100dvh] bg-[#F7F8FA] flex items-center justify-center">
+      <div className="min-h-[100dvh] bg-[#F3F8F6] flex items-center justify-center">
         <div className="flex items-center gap-2.5 text-xs text-slate-500">
           <span className="w-2.5 h-2.5 rounded-full bg-[#00E599] animate-pulse" />
           <span>正在加载你的求职工作台…</span>
@@ -485,6 +485,10 @@ function JobPilotShell() {
         favoritesCount={favoritesCount}
         adminPendingCount={adminPendingCount}
         creditsPulseKey={creditsPulseKey}
+        resumes={resumes}
+        activeResumeId={activeResumeId}
+        onSelectResume={handleSelectResume}
+        onAskCopilot={handleAskCopilot}
         onOpenGuide={() => setGuideOpen(true)}
         onOpenFeedback={() => setFeedbackOpen(true)}
         onOpenCreditsInfo={() => setCreditsInfoOpen(true)}

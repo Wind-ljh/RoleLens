@@ -31,6 +31,8 @@ from backend.app.models.job import Job, JobEmbedding
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_TAXONOMY_PATH = REPO_ROOT / "config" / "skill_taxonomy.json"
+DEFAULT_BM25_CACHE_DIR = REPO_ROOT / "data" / "indexes" / "bm25"
+MAX_BM25_DOC_CHARS = 1500
 
 DEFAULT_STOPWORDS: frozenset[str] = frozenset(
     {
@@ -192,21 +194,26 @@ class BM25JobIndex:
         self._retriever: bm25s.BM25 | None = None
         self._doc_ids: list[str] = []
         self.version: str = "0"
+        self.corpus_version: str | None = None
 
     def build(
         self,
         docs: Sequence[tuple[str, str]],
         *,
         version: str = "1",
+        corpus_version: str | None = None,
     ) -> None:
         self._doc_ids = [doc_id for doc_id, _ in docs]
-        corpus_tokens = [self.tokenizer.tokenize(text) for _, text in docs]
+        corpus_tokens = [
+            self.tokenizer.tokenize(text[:MAX_BM25_DOC_CHARS]) for _, text in docs
+        ]
         # Guard against completely empty tokenized docs
         safe_corpus = [toks if toks else ["__empty__"] for toks in corpus_tokens]
         retriever = bm25s.BM25()
         retriever.index(safe_corpus, show_progress=False)
         self._retriever = retriever
         self.version = version
+        self.corpus_version = corpus_version
 
     def search(self, query: str, *, top_k: int = 10) -> list[RankedDoc]:
         if self._retriever is None or not self._doc_ids:
@@ -242,6 +249,7 @@ class BM25JobIndex:
         self._retriever.save(str(target))
         meta = {
             "version": self.version,
+            "corpus_version": self.corpus_version,
             "doc_ids": self._doc_ids,
         }
         (target / "jobpilot_bm25_meta.json").write_text(
@@ -256,6 +264,7 @@ class BM25JobIndex:
         self._retriever = bm25s.BM25.load(str(target), load_corpus=False)
         self._doc_ids = list(meta["doc_ids"])
         self.version = str(meta["version"])
+        self.corpus_version = meta.get("corpus_version")
         return self.version
 
     def reload_if_updated(self, index_dir: Path | str) -> bool:
@@ -288,6 +297,7 @@ class BM25IndexManager:
         self._lock = asyncio.Lock()
         self._current_index: BM25JobIndex | None = None
         self._generation: int = 0
+        self._corpus_version: str | None = None
 
     @property
     def current_index(self) -> BM25JobIndex | None:
@@ -297,27 +307,77 @@ class BM25IndexManager:
     def version(self) -> str | None:
         return self._current_index.version if self._current_index is not None else None
 
+    @property
+    def corpus_version(self) -> str | None:
+        return self._corpus_version
+
+    def _swap_index(
+        self,
+        new_index: BM25JobIndex,
+        *,
+        corpus_version: str | None,
+    ) -> str:
+        old_index = self._current_index
+        self._current_index = new_index
+        self._corpus_version = corpus_version
+        if old_index is not None:
+            old_index.clear_internal_buffers()
+            del old_index
+            gc.collect()
+        return new_index.version
+
+    @staticmethod
+    def _try_load_disk_cache(
+        cache_dir: Path,
+        expected_corpus_version: str,
+        tokenizer: TechAwareTokenizer,
+    ) -> BM25JobIndex | None:
+        meta_path = cache_dir / "jobpilot_bm25_meta.json"
+        if not meta_path.exists():
+            return None
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if str(meta.get("corpus_version") or "") != expected_corpus_version:
+                return None
+            idx = BM25JobIndex(tokenizer=tokenizer)
+            idx.load(cache_dir)
+            idx.corpus_version = expected_corpus_version
+            return idx
+        except Exception:  # noqa: BLE001
+            return None
+
     async def refresh_from_docs(
         self,
         docs: Sequence[tuple[str, str]],
+        *,
+        corpus_version: str | None = None,
+        cache_dir: Path | None = None,
     ) -> str:
         async with self._lock:
             self._generation += 1
             next_version = f"v{self._generation}"
             new_index = BM25JobIndex(tokenizer=self._tokenizer)
-            new_index.build(docs, version=next_version)
+            await asyncio.to_thread(
+                new_index.build,
+                list(docs),
+                version=next_version,
+                corpus_version=corpus_version,
+            )
+            swapped_ver = self._swap_index(new_index, corpus_version=corpus_version)
+            if cache_dir is not None and corpus_version is not None:
+                try:
+                    await asyncio.to_thread(new_index.save, cache_dir)
+                except Exception:  # noqa: BLE001
+                    pass
+            return swapped_ver
 
-            old_index = self._current_index
-            self._current_index = new_index
-
-            if old_index is not None:
-                old_index.clear_internal_buffers()
-                del old_index
-                gc.collect()
-
-            return next_version
-
-    async def refresh_from_session(self, db_session: AsyncSession) -> str:
+    async def refresh_from_session(
+        self,
+        db_session: AsyncSession,
+        *,
+        corpus_version: str | None = None,
+        cache_dir: Path | None = None,
+    ) -> str:
         stmt = (
             select(Job.id, Job.title, Job.description_clean)
             .where(Job.is_active.is_(True))
@@ -325,10 +385,69 @@ class BM25IndexManager:
         )
         rows = (await db_session.execute(stmt)).all()
         docs = [
-            (str(job_id), f"{title}\n{desc_clean}".strip())
+            (str(job_id), f"{title}\n{desc_clean}".strip()[:MAX_BM25_DOC_CHARS])
             for job_id, title, desc_clean in rows
         ]
-        return await self.refresh_from_docs(docs)
+        return await self.refresh_from_docs(
+            docs, corpus_version=corpus_version, cache_dir=cache_dir
+        )
+
+    async def ensure_fresh(
+        self,
+        db_session: AsyncSession,
+        *,
+        corpus_version: str,
+        cache_dir: Path | None = None,
+    ) -> str:
+        """Guarantee global active-corpus BM25 index matches `corpus_version`.
+
+        Always loads from disk cache if matching, otherwise builds from ALL active jobs
+        (never from a filtered subset) off the event loop via `asyncio.to_thread`.
+        """
+        if self._current_index is not None and self._corpus_version == corpus_version:
+            return self._current_index.version
+
+        async with self._lock:
+            if self._current_index is not None and self._corpus_version == corpus_version:
+                return self._current_index.version
+
+            if cache_dir is not None:
+                loaded = await asyncio.to_thread(
+                    self._try_load_disk_cache,
+                    cache_dir,
+                    corpus_version,
+                    self._tokenizer,
+                )
+                if loaded is not None:
+                    self._generation += 1
+                    return self._swap_index(loaded, corpus_version=corpus_version)
+
+            stmt = (
+                select(Job.id, Job.title, Job.description_clean)
+                .where(Job.is_active.is_(True))
+                .order_by(Job.created_at.asc())
+            )
+            rows = (await db_session.execute(stmt)).all()
+            docs = [
+                (str(job_id), f"{title}\n{desc_clean}".strip()[:MAX_BM25_DOC_CHARS])
+                for job_id, title, desc_clean in rows
+            ]
+            self._generation += 1
+            next_version = f"v{self._generation}"
+            new_index = BM25JobIndex(tokenizer=self._tokenizer)
+            await asyncio.to_thread(
+                new_index.build,
+                docs,
+                version=next_version,
+                corpus_version=corpus_version,
+            )
+            swapped_ver = self._swap_index(new_index, corpus_version=corpus_version)
+            if cache_dir is not None:
+                try:
+                    await asyncio.to_thread(new_index.save, cache_dir)
+                except Exception:  # noqa: BLE001
+                    pass
+            return swapped_ver
 
 
 _default_bm25_manager: BM25IndexManager | None = None

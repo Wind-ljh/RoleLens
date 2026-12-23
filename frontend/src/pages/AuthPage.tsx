@@ -308,7 +308,7 @@ export function AuthPage({
 
   const headingSubtitle =
     view === "register"
-      ? "完成邮箱验证即可开启 3 步求职冷启动引导。"
+      ? "完成邮箱验证，3 步快速定制你的专属岗位推荐。"
       : view === "reset"
         ? "输入注册邮箱与 6 位验证码即可设置新密码，重置后旧设备将需重新登录。"
         : "简历、求职偏好、投递名片与点数额度均独立保存，跨设备登录自动同步。";
@@ -341,11 +341,19 @@ export function AuthPage({
         {/* Brand top bar */}
         <div className="relative z-10 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <BrandLogo size="md" />
-            <div className="flex flex-col">
-              <span className="font-bold text-base text-[#031A16] tracking-tight leading-none">
-                职镜 · RoleLens
-              </span>
+            <BrandLogo size="md" className="w-10 h-10 shrink-0 object-contain" />
+            <div className="flex flex-col justify-center">
+              <div className="flex items-center gap-2 leading-none">
+                <img
+                  src="/brand-wordmark.png?v=1"
+                  alt="职镜"
+                  className="h-7 w-auto object-contain shrink-0 select-none"
+                />
+                <span className="font-['Space_Grotesk','Inter',system-ui,sans-serif] text-[15px] leading-tight font-bold tracking-[0.04em] select-none">
+                  <span className="text-[#0F172A]">Role</span>
+                  <span className="text-[#059669]">Lens</span>
+                </span>
+              </div>
               <span className="text-[11px] text-[#063D32]/80 mt-1">
                 照见简历与岗位的真实匹配
               </span>
@@ -731,7 +739,7 @@ export function AuthPage({
                       ? "重置中…"
                       : "登录中…"
                   : view === "register"
-                    ? "注册并开启冷启动"
+                    ? "注册并开始匹配"
                     : view === "reset"
                       ? "确认重置密码"
                       : "进入求职工作台"}

@@ -150,9 +150,11 @@ async def get_source_waterline(
     ).all()
     cat_counts: dict[str, int] = {}
     for raw_cat, cnt in cat_rows:
-        if not raw_cat:
+        raw_str = str(raw_cat or "").strip()
+        if not raw_str:
+            cat_counts["uncategorized"] = cat_counts.get("uncategorized", 0) + int(cnt)
             continue
-        mapped = alias_to_code.get(str(raw_cat).strip().lower(), str(raw_cat).strip())
+        mapped = alias_to_code.get(raw_str.lower(), raw_str)
         cat_counts[mapped] = cat_counts.get(mapped, 0) + int(cnt)
 
     categories = [
@@ -163,6 +165,17 @@ async def get_source_waterline(
         )
         for code, label in cat_order
     ]
+    known_codes = {code for code, _ in cat_order}
+    for extra_code, extra_cnt in sorted(cat_counts.items()):
+        if extra_code in known_codes or extra_cnt <= 0:
+            continue
+        categories.append(
+            CategoryWaterlineItem(
+                code=extra_code,
+                label="未分类" if extra_code == "uncategorized" else extra_code,
+                active_job_count=extra_cnt,
+            )
+        )
 
     return SourceWaterlineResponse(
         total_active_jobs=int(total_active),

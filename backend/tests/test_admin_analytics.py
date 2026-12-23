@@ -457,3 +457,83 @@ def test_zero_fill_utc8_aggregation_and_resume_hook(
     assert feat_map["mock_interview"]["success_rate"] == 0.0
     assert feat_map["resume_parse"]["total_calls"] == 1
     assert feat_map["job_match"]["avg_latency_ms"] == 300
+
+
+def test_dynamic_path_normalization_ingest_and_legacy_rows(
+    analytics_env: dict[str, Any],
+) -> None:
+    client: TestClient = analytics_env["client"]
+    SessionLocal = analytics_env["SessionLocal"]
+    dedup = get_pageview_deduplicator()
+    today_sh = shanghai_today()
+
+    # Legacy un-normalized detail paths inserted directly into DB
+    with SessionLocal() as s:
+        s.add_all(
+            [
+                PageViewEvent(
+                    event_date=today_sh,
+                    visitor_id="v-leg-1",
+                    user_id=None,
+                    path="/jobs/123?from=home",
+                ),
+                PageViewEvent(
+                    event_date=today_sh,
+                    visitor_id="v-leg-2",
+                    user_id=None,
+                    path="/jobs/550e8400-e29b-41d4-a716-446655440000/",
+                ),
+                PageViewEvent(
+                    event_date=today_sh,
+                    visitor_id="v-leg-1",
+                    user_id=None,
+                    path="/interviews/45/",
+                ),
+                PageViewEvent(
+                    event_date=today_sh,
+                    visitor_id="v-leg-2",
+                    user_id=None,
+                    path="/companies/meituan?tab=qa",
+                ),
+            ]
+        )
+        s.commit()
+
+    # New ingested detail paths must be collapsed immediately upon storage
+    dedup.clear()
+    r1 = client.post(
+        "/api/analytics/pageview",
+        json={"visitor_id": "v-new-1", "path": "/jobs/999?ref=list"},
+    )
+    assert r1.json() == {"accepted": True, "reason": None}
+    r2 = client.post(
+        "/api/analytics/pageview",
+        json={"visitor_id": "v-new-2", "path": "/interviews/888"},
+    )
+    assert r2.json() == {"accepted": True, "reason": None}
+    r3 = client.post(
+        "/api/analytics/pageview",
+        json={"visitor_id": "v-new-3", "path": "/jobs/"},
+    )
+    assert r3.json() == {"accepted": True, "reason": None}
+
+    with SessionLocal() as s:
+        stored_paths = {
+            ev.path
+            for ev in s.execute(
+                select(PageViewEvent).where(PageViewEvent.visitor_id.like("v-new-%"))
+            )
+            .scalars()
+            .all()
+        }
+    assert stored_paths == {"/jobs/:id", "/interviews/:id", "/jobs"}
+
+    ov = client.get(
+        "/api/admin/analytics/overview?days=7",
+        headers=analytics_env["admin_headers"],
+    ).json()
+    top_map = {item["path"]: item for item in ov["top_pages"]}
+    assert top_map["/jobs/:id"] == {"path": "/jobs/:id", "pv": 3, "uv": 3}
+    assert top_map["/interviews/:id"] == {"path": "/interviews/:id", "pv": 2, "uv": 2}
+    assert top_map["/companies/:name"] == {"path": "/companies/:name", "pv": 1, "uv": 1}
+    assert top_map["/jobs"] == {"path": "/jobs", "pv": 1, "uv": 1}

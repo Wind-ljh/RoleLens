@@ -15,6 +15,7 @@ import type {
   AdminStatusFilter,
 } from "@/types/api";
 import { api } from "@/lib/api";
+import { useMainScroll } from "@/components/AppLayout";
 import { EASE_OUT_EXPO } from "@/lib/motion";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -91,6 +92,7 @@ export interface AdminReviewPageProps {
 
 export function AdminReviewPage({ onPendingSummaryChanged }: AdminReviewPageProps) {
   const { toast } = useToast();
+  const { scrollToTop } = useMainScroll();
 
   const [tab, setTab] = useState<"feedbacks" | "interviews">("feedbacks");
   const [statusFilter, setStatusFilter] = useState<AdminStatusFilter>("pending");
@@ -221,13 +223,13 @@ export function AdminReviewPage({ onPendingSummaryChanged }: AdminReviewPageProp
   return (
     <div className="flex-1 px-6 lg:px-8 py-6 max-w-[1160px] w-full mx-auto flex flex-col gap-5">
       {/* Header */}
-      <header className="flex flex-wrap items-center justify-between gap-4">
+      <header className="flex flex-wrap items-center justify-between gap-4 md:min-h-[72px]">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-mint-50 border border-emerald-200 flex items-center justify-center text-emerald-700">
             <ShieldCheck className="h-5 w-5" />
           </div>
           <div className="flex flex-col">
-            <h1 className="text-lg font-bold text-slate-900 tracking-tight">
+            <h1 className="text-lg sm:text-xl md:text-[22px] lg:text-2xl font-bold text-[#0F172A] tracking-tight">
               管理员审核台
             </h1>
             <p className="text-xs text-slate-500">
@@ -241,7 +243,7 @@ export function AdminReviewPage({ onPendingSummaryChanged }: AdminReviewPageProp
           size="sm"
           disabled={loading}
           onClick={() => void refreshSummaryAndList()}
-          className="h-9 px-3.5 text-xs bg-white"
+          className="h-9 px-3 text-xs md:h-10 md:px-4 md:text-sm bg-white"
         >
           <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
           <span>刷新列表</span>
@@ -253,7 +255,10 @@ export function AdminReviewPage({ onPendingSummaryChanged }: AdminReviewPageProp
         <div className="inline-flex rounded-xl bg-[#F7F8FA] p-1 gap-1">
           <button
             type="button"
-            onClick={() => setTab("feedbacks")}
+            onClick={() => {
+              setTab("feedbacks");
+              scrollToTop("smooth");
+            }}
             className={cn(
               "px-4 py-2 rounded-lg text-xs inline-flex items-center gap-2 transition-all",
               tab === "feedbacks"
@@ -272,7 +277,10 @@ export function AdminReviewPage({ onPendingSummaryChanged }: AdminReviewPageProp
 
           <button
             type="button"
-            onClick={() => setTab("interviews")}
+            onClick={() => {
+              setTab("interviews");
+              scrollToTop("smooth");
+            }}
             className={cn(
               "px-4 py-2 rounded-lg text-xs inline-flex items-center gap-2 transition-all",
               tab === "interviews"
@@ -297,7 +305,10 @@ export function AdminReviewPage({ onPendingSummaryChanged }: AdminReviewPageProp
               <button
                 key={opt.value}
                 type="button"
-                onClick={() => setStatusFilter(opt.value)}
+                onClick={() => {
+                  setStatusFilter(opt.value);
+                  scrollToTop("smooth");
+                }}
                 className={cn(
                   "px-3 py-1.5 rounded-full text-xs border transition-colors",
                   active

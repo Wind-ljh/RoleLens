@@ -46,6 +46,10 @@ class EmbeddingBackfillReport:
     coverage_after: float = 0.0
     status: str = "ok"
     error_message: str | None = None
+    prompt_tokens: int = 0
+    total_tokens: int = 0
+    estimated_cost_rmb: float = 0.0
+    usage_is_estimated: bool = False
 
 
 def build_job_embed_text(job: Job) -> str:
@@ -220,6 +224,24 @@ async def backfill_missing_embeddings(
 
     stats_after = await get_embedding_coverage_stats(db, target_model=target_model)
     status = "ok" if not failed_ids else ("partial_failed" if (created + updated) > 0 else "failed")
+
+    prompt_tokens = 0
+    total_tokens = 0
+    usage_is_estimated = False
+    estimated_cost_rmb = 0.0
+    metrics = getattr(embedding_provider, "metrics", None)
+    if metrics is not None:
+        prompt_tokens = int(getattr(metrics, "prompt_tokens", 0) or 0)
+        total_tokens = int(getattr(metrics, "total_tokens", 0) or 0)
+        usage_is_estimated = bool(getattr(metrics, "usage_is_estimated", False))
+        try:
+            from backend.app.services.embedding_client import build_model_spec
+
+            unit_price = float(build_model_spec(target_model).price_per_m_tokens_rmb or 0.0)
+            estimated_cost_rmb = round((total_tokens / 1_000_000.0) * unit_price, 6)
+        except Exception:  # noqa: BLE001
+            estimated_cost_rmb = 0.0
+
     return EmbeddingBackfillReport(
         target_model=target_model,
         eligible_active_jobs=stats_after.eligible_active_jobs,
@@ -231,6 +253,10 @@ async def backfill_missing_embeddings(
         coverage_after=stats_after.coverage_ratio,
         status=status,
         error_message=last_err,
+        prompt_tokens=prompt_tokens,
+        total_tokens=total_tokens,
+        estimated_cost_rmb=estimated_cost_rmb,
+        usage_is_estimated=usage_is_estimated,
     )
 
 

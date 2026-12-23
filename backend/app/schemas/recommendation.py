@@ -19,7 +19,7 @@ class RecommendationRequest(BaseModel):
 
     resume_id: uuid.UUID
     top_k: int = Field(default=20, ge=1, le=50)
-    offset: int = Field(default=0, ge=0, le=50)
+    offset: int = Field(default=0, ge=0, le=5000)
     city: str | None = None
     category: str | None = None
     source_platform: str | None = None
@@ -78,6 +78,9 @@ class RecommendationResponse(BaseModel):
     session_id: uuid.UUID
     primary_items: list[RecommendationItem] = Field(default_factory=list)
     gated_out_items: list[RecommendationItem] = Field(default_factory=list)
+    total_matched: int = 0
+    total_primary: int = 0
+    has_more: bool = False
     reranker_used: bool
     reranker_fallback: bool
     fallback_notice: str | None = None

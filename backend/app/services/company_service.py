@@ -5,11 +5,11 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Sequence
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
 from fastapi import HTTPException
-from sqlalchemy import desc, func, select, update
+from sqlalchemy import case, desc, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -23,9 +23,14 @@ from backend.app.schemas.company import (
     CompanyActiveJobItem,
     CompanyDetailResponse,
     CompanyIntroSnippet,
+    CompanyOverviewItem,
+    InterviewHubOverviewResponse,
     InterviewQuestionCreateRequest,
     InterviewQuestionCreateResponse,
     InterviewQuestionItem,
+    InterviewSearchResponse,
+    InterviewSearchResultItem,
+    LatestAlumniShareItem,
 )
 from backend.app.services.freshness import (
     compute_staleness_fields,
@@ -140,16 +145,43 @@ def extract_company_intro_snippets(
     return snippets
 
 
+def format_relative_time(dt: datetime, now_utc: datetime) -> str:
+    """Format timestamp into concise Chinese relative time."""
+    utc_dt = ensure_utc(dt) or dt
+    diff = now_utc - utc_dt
+    seconds = max(0, int(diff.total_seconds()))
+    if seconds < 60:
+        return "刚刚"
+    minutes = seconds // 60
+    if minutes < 60:
+        return f"{minutes}分钟前"
+    hours = minutes // 60
+    if hours < 24:
+        return f"{hours}小时前"
+    days = hours // 24
+    if days == 1:
+        return "昨天"
+    if days < 30:
+        return f"{days}天前"
+    months = days // 30
+    return f"{months}个月前"
+
+
 async def _fetch_company_interview_questions(
     db: AsyncSession,
-    normalized_company_name: str,
+    company_name: str,
     *,
-    limit: int = 10,
+    limit: int = 200,
 ) -> tuple[int, list[InterviewQuestionItem]]:
-    if not normalized_company_name:
+    cleaned = company_name.strip()
+    if not cleaned:
         return 0, []
+    norm_name = normalize_company_name(cleaned)
     q_filter = (
-        CompanyInterviewQuestion.normalized_company_name == normalized_company_name,
+        or_(
+            CompanyInterviewQuestion.normalized_company_name == norm_name,
+            func.lower(func.trim(CompanyInterviewQuestion.company_name)) == cleaned.lower(),
+        ),
         CompanyInterviewQuestion.status.in_(("published", "approved")),
     )
     total_count = int(
@@ -315,7 +347,7 @@ async def create_interview_question(
         credits_awarded=credits_awarded,
         remaining_daily_rewards=remaining_daily_rewards,
         current_credits=latest_credits,
-        message="提交成功，管理员审核通过后将自动发放 +2 点",
+        message="提交成功，管理员审核通过后将自动收录至题库并赠送 +2 点数",
     )
 
 
@@ -328,8 +360,7 @@ async def get_company_detail(
     """Aggregate active jobs, cities, categories, platforms, intro snippets, and interview questions."""
     cleaned_name = company_name.strip()
     links = build_community_search_links(cleaned_name)
-    norm_name = normalize_company_name(cleaned_name)
-    q_count, q_items = await _fetch_company_interview_questions(db, norm_name, limit=10)
+    q_count, q_items = await _fetch_company_interview_questions(db, cleaned_name, limit=200)
 
     base_filter = (
         Job.is_active.is_(True),
@@ -413,4 +444,236 @@ async def get_company_detail(
         disclaimer=COMPANY_DISCLAIMER,
         interview_question_count=q_count,
         interview_questions=q_items,
+    )
+
+
+COMPANY_INDUSTRY_CATEGORY_MAP: dict[str, str] = {
+    "深度求索": "AI 与大模型前沿",
+    "智谱 AI": "AI 与大模型前沿",
+    "月之暗面": "AI 与大模型前沿",
+    "阿里云通义实验室": "AI 与大模型前沿",
+    "字节跳动": "互联网、运营与产品综合",
+    "腾讯": "互联网、运营与产品综合",
+    "美团": "互联网、运营与产品综合",
+    "小红书": "互联网、运营与产品综合",
+    "华为": "硬核科技与智能生态",
+    "小米": "硬核科技与智能生态",
+}
+
+
+async def get_interview_hub_overview(
+    db: AsyncSession,
+) -> InterviewHubOverviewResponse:
+    """Aggregate real in-DB interview statistics, recent alumni shares, and ranked company cards."""
+    now_utc = datetime.now(timezone.utc)
+    thirty_days_ago = now_utc - timedelta(days=30)
+    effective_filter = CompanyInterviewQuestion.status.in_(("published", "approved"))
+
+    # 1. Total distinct real companies with published questions
+    company_count = int(
+        (
+            await db.execute(
+                select(func.count(func.distinct(func.trim(CompanyInterviewQuestion.company_name))))
+                .where(effective_filter)
+            )
+        ).scalar_one()
+        or 0
+    )
+
+    # 2. Total published questions
+    question_count = int(
+        (
+            await db.execute(
+                select(func.count(CompanyInterviewQuestion.id)).where(effective_filter)
+            )
+        ).scalar_one()
+        or 0
+    )
+
+    # 3. New questions published within recent 30 days
+    recent_30d_count = int(
+        (
+            await db.execute(
+                select(func.count(CompanyInterviewQuestion.id)).where(
+                    effective_filter,
+                    CompanyInterviewQuestion.created_at >= thirty_days_ago,
+                )
+            )
+        ).scalar_one()
+        or 0
+    )
+
+    # 4. Latest 5 real alumni shares
+    recent_shares_rows = (
+        await db.execute(
+            select(CompanyInterviewQuestion)
+            .where(effective_filter)
+            .order_by(desc(CompanyInterviewQuestion.created_at))
+            .limit(5)
+        )
+    ).scalars().all()
+
+    latest_shares: list[LatestAlumniShareItem] = []
+    for row in recent_shares_rows:
+        text_snip = row.question_text.strip()
+        if len(text_snip) > 80:
+            text_snip = text_snip[:77] + "..."
+        latest_shares.append(
+            LatestAlumniShareItem(
+                id=row.id,
+                company_name=row.company_name.strip(),
+                job_title=row.job_title.strip(),
+                question_type=row.question_type,  # type: ignore[arg-type]
+                interview_round=row.interview_round,  # type: ignore[arg-type]
+                question_text_snippet=text_snip,
+                created_at=ensure_utc(row.created_at) or row.created_at,
+                relative_time=format_relative_time(row.created_at, now_utc),
+            )
+        )
+
+    # 5. Real companies aggregation ordered by latest_updated_at DESC, question_count DESC
+    comp_stmt = (
+        select(
+            func.trim(CompanyInterviewQuestion.company_name).label("comp_name"),
+            CompanyInterviewQuestion.normalized_company_name.label("norm_name"),
+            func.count(CompanyInterviewQuestion.id).label("q_cnt"),
+            func.count(
+                case(
+                    (CompanyInterviewQuestion.created_at >= thirty_days_ago, 1),
+                    else_=None,
+                )
+            ).label("recent_cnt"),
+            func.max(CompanyInterviewQuestion.created_at).label("max_created"),
+        )
+        .where(effective_filter)
+        .group_by(
+            func.trim(CompanyInterviewQuestion.company_name),
+            CompanyInterviewQuestion.normalized_company_name,
+        )
+        .order_by(desc("max_created"), desc("q_cnt"))
+    )
+    comp_rows = (await db.execute(comp_stmt)).all()
+
+    companies: list[CompanyOverviewItem] = []
+    for r in comp_rows:
+        c_name = str(r.comp_name or "").strip()
+        if not c_name:
+            continue
+        norm_n = str(r.norm_name or normalize_company_name(c_name))
+        q_cnt = int(r.q_cnt or 0)
+        rec_cnt = int(r.recent_cnt or 0)
+        max_dt = ensure_utc(r.max_created) or r.max_created or now_utc
+
+        # Extract active job count and top category from Jobs table if available
+        job_stats = (
+            await db.execute(
+                select(
+                    func.count(Job.id).label("active_jobs"),
+                    func.max(Job.category).label("top_cat"),
+                ).where(
+                    Job.is_active.is_(True),
+                    func.lower(func.trim(Job.company_name)) == c_name.lower(),
+                )
+            )
+        ).one_or_none()
+
+        active_jobs = int(job_stats.active_jobs or 0) if job_stats else 0
+        top_cat = str(job_stats.top_cat or "") if job_stats and job_stats.top_cat else None
+        final_category = COMPANY_INDUSTRY_CATEGORY_MAP.get(c_name) or top_cat
+
+        companies.append(
+            CompanyOverviewItem(
+                company_name=c_name,
+                normalized_company_name=norm_n,
+                question_count=q_cnt,
+                recent_30d_count=rec_cnt,
+                latest_updated_at=max_dt,
+                category=final_category,
+                active_job_count=active_jobs,
+                desc=f"已收录 {q_cnt} 道校招面试真题，涵盖高频考察点与参考解析。",
+            )
+        )
+
+    return InterviewHubOverviewResponse(
+        company_count=company_count,
+        question_count=question_count,
+        recent_30d_count=recent_30d_count,
+        latest_shares=latest_shares,
+        companies=companies,
+    )
+
+
+async def search_interview_hub(
+    db: AsyncSession,
+    keyword: str,
+    *,
+    limit: int = 50,
+) -> InterviewSearchResponse:
+    """Strictly search real in-DB questions & companies without fabricating dummy entities."""
+    cleaned = keyword.strip()
+    if not cleaned:
+        return InterviewSearchResponse(total=0, companies=[], questions=[])
+
+    effective_filter = CompanyInterviewQuestion.status.in_(("published", "approved"))
+    like_pat = f"%{cleaned}%"
+    search_filter = or_(
+        CompanyInterviewQuestion.company_name.ilike(like_pat),
+        CompanyInterviewQuestion.job_title.ilike(like_pat),
+        CompanyInterviewQuestion.question_text.ilike(like_pat),
+    )
+
+    rows = (
+        await db.execute(
+            select(CompanyInterviewQuestion)
+            .where(effective_filter, search_filter)
+            .order_by(desc(CompanyInterviewQuestion.created_at))
+            .limit(limit)
+        )
+    ).scalars().all()
+
+    if not rows:
+        return InterviewSearchResponse(total=0, companies=[], questions=[])
+
+    now_utc = datetime.now(timezone.utc)
+    thirty_days_ago = now_utc - timedelta(days=30)
+    matched_companies_set = {r.company_name.strip() for r in rows if r.company_name.strip()}
+
+    companies: list[CompanyOverviewItem] = []
+    for c_name in matched_companies_set:
+        c_rows = [r for r in rows if r.company_name.strip().lower() == c_name.lower()]
+        q_cnt = len(c_rows)
+        rec_cnt = sum(
+            1
+            for r in c_rows
+            if (ensure_utc(r.created_at) or r.created_at) >= thirty_days_ago
+        )
+        max_dt = max(ensure_utc(r.created_at) or r.created_at for r in c_rows)
+        companies.append(
+            CompanyOverviewItem(
+                company_name=c_name,
+                normalized_company_name=normalize_company_name(c_name),
+                question_count=q_cnt,
+                recent_30d_count=rec_cnt,
+                latest_updated_at=max_dt,
+            )
+        )
+    companies.sort(key=lambda c: (c.latest_updated_at, c.question_count), reverse=True)
+
+    question_items = [
+        InterviewSearchResultItem(
+            id=r.id,
+            company_name=r.company_name.strip(),
+            job_title=r.job_title.strip(),
+            interview_round=r.interview_round,  # type: ignore[arg-type]
+            question_type=r.question_type,  # type: ignore[arg-type]
+            question_text=r.question_text.strip(),
+            created_at=ensure_utc(r.created_at) or r.created_at,
+        )
+        for r in rows
+    ]
+
+    return InterviewSearchResponse(
+        total=len(rows),
+        companies=companies,
+        questions=question_items,
     )

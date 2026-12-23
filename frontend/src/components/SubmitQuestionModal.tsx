@@ -107,9 +107,9 @@ export function SubmitQuestionModal({
         remainingDailyRewards: resp.remaining_daily_rewards,
       });
       toast({
-        title: "提交成功，待管理员审核",
+        title: "已提交审核",
         description:
-          resp.message ?? "提交成功，管理员审核通过后将自动发放 +2 点",
+          resp.message ?? "已提交审核，通过后将计入题库并赠送点数",
         variant: "success",
       });
       onClose();
@@ -189,7 +189,7 @@ export function SubmitQuestionModal({
                   <Input
                     value={companyName}
                     onChange={(e) => setCompanyName(e.target.value)}
-                    placeholder="如：字节跳动 / 星辰智能"
+                    placeholder="如：三一智矿 / 字节跳动"
                     className="h-10 text-xs bg-[#F7F8FA]"
                   />
                 </div>

@@ -43,6 +43,21 @@ const AI_FEATURE_COLORS: Record<string, string> = {
   mock_interview: "#F59E0B",
 };
 
+const TOP_PAGE_LABELS: Record<string, string> = {
+  "/": "首页 / 推荐工作台",
+  "/jobs": "岗位广场",
+  "/jobs/:id": "岗位详情",
+  "/favorites": "我的收藏与投递",
+  "/interviews": "面经题库",
+  "/interviews/:id": "面经详情",
+  "/resume": "简历中心",
+  "/resume/:id": "简历详情",
+  "/companies/:name": "公司快查",
+  "/login": "登录",
+  "/register": "注册",
+  "/onboarding": "新手引导",
+};
+
 function formatShortDate(isoDate: string): string {
   if (!isoDate || isoDate.length < 10) return isoDate;
   return isoDate.slice(5);
@@ -156,14 +171,14 @@ export function AdminDashboardPage() {
   );
 
   return (
-    <div className="min-h-[100dvh] bg-[#F7F8FA] px-4 py-5 sm:px-6 sm:py-6 lg:px-8 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
+    <div className="min-h-full bg-[#F7F8FA] px-4 py-5 sm:px-6 sm:py-6 lg:px-8 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
       <div className="mx-auto max-w-6xl flex flex-col gap-6">
         {/* Header Toolbar */}
         <motion.div
           initial={{ opacity: 0, y: 10 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.25, ease: EASE_OUT_EXPO }}
-          className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between"
+          className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between md:min-h-[72px]"
         >
           <div className="flex items-start gap-3">
             <div className="h-10 w-10 rounded-xl bg-gradient-to-br from-[#031A16] to-[#063D32] flex items-center justify-center shrink-0 shadow-sm">
@@ -171,7 +186,7 @@ export function AdminDashboardPage() {
             </div>
             <div>
               <div className="flex items-center gap-2 flex-wrap">
-                <h1 className="text-xl font-bold text-[#031A16] tracking-tight">
+                <h1 className="text-lg sm:text-xl md:text-[22px] lg:text-2xl font-bold text-[#0F172A] tracking-tight">
                   运营数据看板
                 </h1>
                 <span className="px-2 py-0.5 rounded-full bg-[#E6FFF5] text-[#063D32] text-[11px] font-semibold">
@@ -210,7 +225,7 @@ export function AdminDashboardPage() {
               size="sm"
               disabled={loading}
               onClick={() => void loadOverview(days, true)}
-              className="rounded-xl border-[#E5E7EB] bg-white text-slate-700 hover:bg-slate-50"
+              className="h-9 px-3 text-xs md:h-10 md:px-4 md:text-sm rounded-xl border-[#E5E7EB] bg-white text-slate-700 hover:bg-slate-50"
             >
               <RefreshCw className={cn("h-3.5 w-3.5 mr-1.5", loading && "animate-spin")} />
               刷新
@@ -721,24 +736,44 @@ export function AdminDashboardPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {data?.top_pages.map((row, idx) => (
-                        <tr key={row.path} className="hover:bg-[#F7F8FA]/80">
-                          <td className="py-2.5 pr-3 font-medium text-[#031A16] flex items-center gap-2">
-                            <span className="inline-flex h-5 w-5 items-center justify-center rounded-md bg-[#E6FFF5] text-[#063D32] text-[10px] font-bold shrink-0">
-                              {idx + 1}
-                            </span>
-                            <span className="truncate max-w-[260px]" title={row.path}>
-                              {row.path}
-                            </span>
-                          </td>
-                          <td className="py-2.5 text-right font-semibold tabular-nums text-[#031A16]">
-                            {row.pv}
-                          </td>
-                          <td className="py-2.5 text-right tabular-nums text-slate-500">
-                            {row.uv}
-                          </td>
-                        </tr>
-                      ))}
+                      {data?.top_pages.map((row, idx) => {
+                        const friendlyLabel = TOP_PAGE_LABELS[row.path];
+                        return (
+                          <tr key={row.path} className="hover:bg-[#F7F8FA]/80">
+                            <td className="py-2.5 pr-3 font-medium text-[#031A16] flex items-center gap-2 min-w-0">
+                              <span className="inline-flex h-5 w-5 items-center justify-center rounded-md bg-[#E6FFF5] text-[#063D32] text-[10px] font-bold shrink-0">
+                                {idx + 1}
+                              </span>
+                              {friendlyLabel ? (
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="truncate font-semibold text-[#031A16]">
+                                    {friendlyLabel}
+                                  </span>
+                                  <code
+                                    className="text-[11px] font-normal text-slate-400 font-mono truncate max-w-[140px]"
+                                    title={row.path}
+                                  >
+                                    {row.path}
+                                  </code>
+                                </div>
+                              ) : (
+                                <span
+                                  className="truncate max-w-[260px] font-mono text-slate-700"
+                                  title={row.path}
+                                >
+                                  {row.path}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2.5 text-right font-semibold tabular-nums text-[#031A16]">
+                              {row.pv}
+                            </td>
+                            <td className="py-2.5 text-right tabular-nums text-slate-500">
+                              {row.uv}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

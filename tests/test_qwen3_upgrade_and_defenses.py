@@ -518,3 +518,310 @@ def test_reranker_candidate_limit_and_text_resume_upload(
         assert len(r_rec.json()["primary_items"]) == 10
     finally:
         get_settings.cache_clear()
+
+
+def test_waterline_category_sum_and_full_recommendation_pagination(
+    qwen3_env: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.app.core.config import get_settings
+
+    client: TestClient = qwen3_env["client"]
+    SessionLocal = qwen3_env["SessionLocal"]
+    rr: _CountingReranker = qwen3_env["reranker"]
+
+    monkeypatch.setenv("RERANKER_CANDIDATE_LIMIT", "5")
+    get_settings.cache_clear()
+    try:
+        with SessionLocal() as s:
+            user = UserProfile(
+                username="pager_user",
+                education_level="本科",
+                graduation_cohort="2027届",
+                target_categories=["tech_rd"],
+                target_cities=["重庆"],
+            )
+            s.add(user)
+            s.flush()
+            resume = Resume(
+                user_id=user.id,
+                file_name="cv_pager.pdf",
+                file_type="pdf",
+                file_hash="hash_pager_1",
+                major="计算机科学与技术",
+                graduation_cohort="2027届",
+                resume_chunks=[{"chunk_id": "r1", "section": "skills", "text": "Python FastAPI"}],
+                parsed_profile={"extracted_skills": ["Python", "FastAPI"]},
+            )
+            s.add(resume)
+            s.flush()
+
+            # 55 tech_rd jobs + 2 legacy NULL category jobs
+            for idx in range(55):
+                s.add(
+                    Job(
+                        title=f"后端开发工程师 {idx + 1}",
+                        company_name=f"科技公司 {idx + 1}",
+                        city="重庆",
+                        category="tech_rd",
+                        source_type="single_job",
+                        extraction_status="extracted",
+                        description_clean="熟悉 Python FastAPI PostgreSQL。",
+                        is_active=True,
+                        updated_at=datetime.now(timezone.utc),
+                    )
+                )
+            for idx in range(2):
+                s.add(
+                    Job(
+                        title=f"历史未分类岗位 {idx + 1}",
+                        company_name="历史单位",
+                        category=None,
+                        source_type="campus_announcement",
+                        extraction_status="pending",
+                        description_clean="综合招聘公告内容。",
+                        is_active=True,
+                        updated_at=datetime.now(timezone.utc),
+                    )
+                )
+            s.commit()
+            user_id = str(user.id)
+            resume_id = str(resume.id)
+
+        # 1. Waterline category counts must sum EXACTLY to total_active_jobs (57)
+        wl = client.get("/api/meta/waterline")
+        assert wl.status_code == 200
+        wl_data = wl.json()
+        assert wl_data["total_active_jobs"] == 57
+        cat_sum = sum(c["active_job_count"] for c in wl_data["categories"])
+        assert cat_sum == wl_data["total_active_jobs"]
+        cat_map = {c["code"]: c["active_job_count"] for c in wl_data["categories"]}
+        assert cat_map["tech_rd"] == 55
+        assert cat_map["uncategorized"] == 2
+
+        # 2. Recommended mode paginates ALL 55 tech_rd jobs with Reranker capped at 5
+        headers = {"X-User-Id": user_id}
+        p1 = client.post(
+            "/api/recommendations",
+            json={"resume_id": resume_id, "category": "tech_rd", "top_k": 20, "offset": 0},
+            headers=headers,
+        )
+        assert p1.status_code == 200
+        d1 = p1.json()
+        assert d1["cache_hit"] is False
+        assert d1["total_matched"] == 55
+        assert d1["total_primary"] == 55
+        assert d1["has_more"] is True
+        assert len(d1["primary_items"]) == 20
+        assert rr.calls == 1
+        assert len(rr.last_docs) == 5
+
+        p2 = client.post(
+            "/api/recommendations",
+            json={"resume_id": resume_id, "category": "tech_rd", "top_k": 20, "offset": 20},
+            headers=headers,
+        )
+        assert p2.status_code == 200
+        d2 = p2.json()
+        assert d2["cache_hit"] is True
+        assert d2["total_primary"] == 55
+        assert d2["has_more"] is True
+        assert len(d2["primary_items"]) == 20
+        assert rr.calls == 1
+
+        p3 = client.post(
+            "/api/recommendations",
+            json={"resume_id": resume_id, "category": "tech_rd", "top_k": 20, "offset": 40},
+            headers=headers,
+        )
+        assert p3.status_code == 200
+        d3 = p3.json()
+        assert d3["cache_hit"] is True
+        assert d3["total_primary"] == 55
+        assert d3["has_more"] is False
+        assert len(d3["primary_items"]) == 15
+        assert rr.calls == 1
+
+        all_ids = [
+            it["job_id"]
+            for page in (d1["primary_items"], d2["primary_items"], d3["primary_items"])
+            for it in page
+        ]
+        assert len(all_ids) == 55
+        assert len(set(all_ids)) == 55
+    finally:
+        get_settings.cache_clear()
+
+
+def test_combined_skill_regex_equivalence_and_boundaries() -> None:
+    import re
+    from backend.app.services.pii_sanitizer import extract_resume_skills, load_skill_alias_map
+
+    alias_map, sorted_keys = load_skill_alias_map()
+    assert len(sorted_keys) > 0
+
+    def _reference_extract(text: str) -> set[str]:
+        found: set[str] = set()
+        for term in sorted_keys:
+            esc = re.escape(term)
+            pref = r"(?<![A-Za-z0-9_])" if term[0].isascii() and term[0].isalnum() else ""
+            suff = r"(?![A-Za-z0-9_+.#])" if term[-1].isascii() and term[-1].isalnum() else ""
+            if re.search(f"{pref}{esc}{suff}", text, flags=re.IGNORECASE):
+                found.add(alias_map[term])
+        return found
+
+    samples = [
+        "熟悉 C++、C#、.NET、Node.js、JavaScript、TypeScript、Python、FastAPI、LangGraph、PyTorch、SQL、Docker、PostgreSQL、Go、R、AI",
+        "This is going to be a careful English test about air quality, car, reactively, javascripting, and pythonic coding.",
+        "财务分析、审计、税务筹划、CPA、Office办公、新媒体运营、用户增长、临床试验、GMP、平面设计、UI设计",
+        "熟悉Java与JavaScript，了解C/C++开发，掌握React和Vue.js框架，有RAG与大模型Agent开发经验。",
+        "",
+    ]
+    for sample in samples:
+        actual = extract_resume_skills(sample)
+        expected = _reference_extract(sample)
+        assert set(actual) == expected, f"Mismatch on sample={sample!r}: {set(actual) ^ expected}"
+        assert len(actual) == len(set(actual))
+
+    # Explicit false-positive guard on short English words
+    fp_skills = set(
+        extract_resume_skills("I am going to read about air care and reactively refactor code.")
+    )
+    assert not ({"Go", "R", "C", "AI"} & fp_skills)
+
+
+def test_bm25_filter_isolation_and_corpus_version_invalidation(
+    qwen3_env: dict[str, Any],
+) -> None:
+    from backend.app.services.retriever import get_bm25_manager
+
+    client: TestClient = qwen3_env["client"]
+    SessionLocal = qwen3_env["SessionLocal"]
+    bm25_mgr = app.dependency_overrides[get_bm25_manager]()
+
+    with SessionLocal() as s:
+        user = UserProfile(
+            username="bm25_iso_user",
+            education_level="本科",
+            graduation_cohort="2027届",
+            target_categories=["tech_rd"],
+        )
+        s.add(user)
+        s.flush()
+        resume = Resume(
+            user_id=user.id,
+            file_name="cv_iso.pdf",
+            file_type="pdf",
+            file_hash="hash_bm25_iso",
+            major="计算机科学与技术",
+            resume_chunks=[{"chunk_id": "r1", "section": "skills", "text": "Python FastAPI"}],
+            parsed_profile={"extracted_skills": ["Python", "FastAPI"]},
+        )
+        s.add(resume)
+        j_tech = Job(
+            title="Python 后端开发",
+            company_name="A科技",
+            category="tech_rd",
+            source_type="single_job",
+            extraction_status="extracted",
+            description_clean="负责 Python 服务开发。",
+            is_active=True,
+            updated_at=datetime.now(timezone.utc),
+        )
+        j_fin = Job(
+            title="财务审计专员",
+            company_name="B财务",
+            category="finance_accounting",
+            source_type="single_job",
+            extraction_status="extracted",
+            description_clean="负责合并报表审计。",
+            is_active=True,
+            updated_at=datetime.now(timezone.utc),
+        )
+        s.add_all([j_tech, j_fin])
+        s.commit()
+        user_id = str(user.id)
+        resume_id = str(resume.id)
+        tech_id = str(j_tech.id)
+        fin_id = str(j_fin.id)
+
+    # First request is category-filtered -> global BM25 MUST STILL index BOTH jobs!
+    r1 = client.post(
+        "/api/recommendations",
+        json={"resume_id": resume_id, "category": "tech_rd", "top_k": 10},
+        headers={"X-User-Id": user_id},
+    )
+    assert r1.status_code == 200
+    assert bm25_mgr.current_index is not None
+    assert tech_id in bm25_mgr.current_index._doc_ids
+    assert fin_id in bm25_mgr.current_index._doc_ids
+    v1 = bm25_mgr.version
+
+    # Insert new job with newer updated_at -> corpus_version changes -> BM25 rebuilds
+    with SessionLocal() as s:
+        j_new = Job(
+            title="新媒体运营专员",
+            company_name="C传媒",
+            category="ops_marketing",
+            source_type="single_job",
+            extraction_status="extracted",
+            description_clean="负责公众号增长。",
+            is_active=True,
+            updated_at=datetime.now(timezone.utc) + timedelta(seconds=10),
+        )
+        s.add(j_new)
+        s.commit()
+        new_id = str(j_new.id)
+
+    r2 = client.post(
+        "/api/recommendations",
+        json={"resume_id": resume_id, "category": "ops_marketing", "top_k": 10},
+        headers={"X-User-Id": user_id},
+    )
+    assert r2.status_code == 200
+    assert bm25_mgr.version != v1
+    assert new_id in bm25_mgr.current_index._doc_ids
+
+
+@pytest.mark.asyncio
+async def test_single_flight_coalescing_and_exception_cleanup() -> None:
+    import asyncio
+    from backend.app.services.rec_cache import AsyncSingleFlight
+
+    sf = AsyncSingleFlight()
+    call_count = 0
+
+    async def _slow_ok() -> str:
+        nonlocal call_count
+        call_count += 1
+        await asyncio.sleep(0.05)
+        return "ok-value"
+
+    res1, res2 = await asyncio.gather(
+        sf.run("same-key", _slow_ok),
+        sf.run("same-key", _slow_ok),
+    )
+    assert call_count == 1
+    assert res1[0] == "ok-value"
+    assert res2[0] == "ok-value"
+    assert {res1[1], res2[1]} == {False, True}
+    assert sf.in_flight_count == 0
+
+    # Leader failure MUST clean up slot in `finally` so subsequent calls never deadlock
+    should_fail = True
+
+    async def _flaky() -> str:
+        if should_fail:
+            await asyncio.sleep(0.02)
+            raise RuntimeError("boom")
+        return "recovered"
+
+    with pytest.raises(RuntimeError, match="boom"):
+        await sf.run("fail-key", _flaky)
+    assert sf.in_flight_count == 0
+
+    should_fail = False
+    val, coalesced = await sf.run("fail-key", _flaky)
+    assert val == "recovered"
+    assert coalesced is False
+    assert sf.in_flight_count == 0

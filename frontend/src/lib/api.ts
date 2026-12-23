@@ -22,8 +22,10 @@ import type {
   FeedbackRequest,
   FeedbackResponse,
   HealthStatus,
+  InterviewHubOverviewResponse,
   InterviewQuestionCreateRequest,
   InterviewQuestionCreateResponse,
+  InterviewSearchResponse,
   JobDetail,
   JobListResponse,
   LoginCodeRequest,
@@ -79,17 +81,19 @@ export class ApiError extends Error {
  */
 export function formatAuthError(err: unknown, mode: "login" | "register"): string {
   if (err instanceof ApiError) {
-    if (
-      err.status === 0 ||
-      err.status === 502 ||
-      err.status === 503 ||
-      err.status === 504
-    ) {
-      return "服务器连接异常，请确认后端服务已启动后重试。";
-    }
-
+    // 优先展示后端显式返回的业务 detail 字符串（如 SMTP 失败原因、限流提示等）
     if (typeof err.detail === "string" && err.detail.trim()) {
       return err.detail.trim();
+    }
+
+    if (
+      err.detail &&
+      typeof err.detail === "object" &&
+      "message" in err.detail &&
+      typeof (err.detail as { message?: unknown }).message === "string"
+    ) {
+      const msg = (err.detail as { message: string }).message.trim();
+      if (msg) return msg;
     }
 
     if (Array.isArray(err.detail) && err.detail.length > 0) {
@@ -121,14 +125,21 @@ export function formatAuthError(err: unknown, mode: "login" | "register"): strin
       return "输入信息格式有误，请检查邮箱与密码后重试。";
     }
 
-    if (
-      err.detail &&
-      typeof err.detail === "object" &&
-      "message" in err.detail &&
-      typeof (err.detail as { message?: unknown }).message === "string"
-    ) {
-      const msg = (err.detail as { message: string }).message.trim();
-      if (msg) return msg;
+    // 仅当 status === 0（真正无法建立网络连接/DNS 失败）才提示后端未启动
+    if (err.status === 0) {
+      return "服务器连接异常，请确认后端服务已启动后重试。";
+    }
+
+    if (err.status === 504 || err.status === 408) {
+      return "请求超时，请稍后重试。";
+    }
+
+    if (err.status === 502) {
+      return "网关服务响应异常，请稍后重试。";
+    }
+
+    if (err.status === 503) {
+      return "邮件或验证服务暂时不可用，请稍后重试。";
     }
 
     if (err.status >= 500) {
@@ -197,6 +208,7 @@ async function request<T>(
     query?: Query;
     json?: unknown;
     form?: FormData;
+    signal?: AbortSignal;
     _retried?: boolean;
   } = {},
 ): Promise<T> {
@@ -219,8 +231,18 @@ async function request<T>(
       headers,
       body,
       credentials: "include",
+      signal: options.signal,
     });
-  } catch {
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw err;
+    }
+    const isTimeout =
+      (err instanceof DOMException && err.name === "TimeoutError") ||
+      (err instanceof Error && /timeout|timed out|abort/i.test(err.message));
+    if (isTimeout) {
+      throw new ApiError(504, "请求超时，请稍后重试。");
+    }
     throw new ApiError(0, "无法连接到服务器，请确认后端服务已启动后重试。");
   }
   if (!resp.ok) {
@@ -282,8 +304,8 @@ export const api = {
   authMe: () => request<AuthMeResponse>("GET", "/api/auth/me"),
 
   // Jobs（普通列表绝不触发 Reranker）
-  listJobs: (params: ListJobsParams = {}) =>
-    request<JobListResponse>("GET", "/api/jobs", { query: { ...params } }),
+  listJobs: (params: ListJobsParams = {}, signal?: AbortSignal) =>
+    request<JobListResponse>("GET", "/api/jobs", { query: { ...params }, signal }),
   getJob: (jobId: string) => request<JobDetail>("GET", `/api/jobs/${jobId}`),
 
   // Resumes（多版本管理）
@@ -321,8 +343,8 @@ export const api = {
     }),
 
   // Recommendations & evidence
-  recommend: (req: RecommendationRequest) =>
-    request<RecommendationResponse>("POST", "/api/recommendations", { json: req }),
+  recommend: (req: RecommendationRequest, signal?: AbortSignal) =>
+    request<RecommendationResponse>("POST", "/api/recommendations", { json: req, signal }),
   getEvidence: (jobId: string, resumeId: string) =>
     request<MatchEvidenceDetail>("GET", `/api/recommendations/${jobId}/evidence`, {
       query: { resume_id: resumeId },
@@ -344,6 +366,10 @@ export const api = {
     request<CreditsPolicyResponse>("GET", "/api/meta/credits-policy"),
 
   // Companies & interview questions
+  getInterviewOverview: () =>
+    request<InterviewHubOverviewResponse>("GET", "/api/companies/interviews/overview"),
+  searchInterviewHub: (q: string) =>
+    request<InterviewSearchResponse>("GET", "/api/companies/interviews/search", { query: { q } }),
   getCompanyDetail: (name: string) =>
     request<CompanyDetailResponse>("GET", "/api/companies/detail", { query: { name } }),
   shareInterviewQuestion: (req: InterviewQuestionCreateRequest) =>
