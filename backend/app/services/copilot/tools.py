@@ -78,6 +78,231 @@ MAX_MOCK_ROUNDS = 3
 SILENCE_GATE_MIN_VALID_JOBS = 3
 SILENCE_GATE_MIN_REQUIRED = 3
 
+# Context & history budgets (bound Prefill latency and token inflation)
+MAX_STORED_HISTORY_MESSAGES = 12
+MAX_PROMPT_HISTORY_ITEMS = 6
+MAX_HISTORY_ENTRY_CHARS = 400
+MAX_PROMPT_HISTORY_TOTAL_CHARS = 1200
+MAX_USER_MESSAGE_CHARS = 800
+MAX_QUESTION_TEXT_CHARS = 500
+MAX_COVER_LETTER_DRAFT_CHARS = 2400
+MAX_SPRINT_QUESTIONS = 8
+MAX_SPRINT_QUESTION_ITEM_CHARS = 220
+MAX_SPRINT_QUESTIONS_TOTAL_CHARS = 1400
+MAX_MOCK_HISTORY_TURNS = 4
+MAX_MOCK_ANSWER_CHARS = 600
+MAX_MOCK_PROMPT_CHARS = 240
+MAX_MOCK_FOLLOWUP_HISTORY_CHARS = 1400
+MAX_MOCK_REVIEW_HISTORY_CHARS = 2200
+
+# 100% static, request-invariant system prompts (Prefix Caching aligned)
+_SYSTEM_PROMPT_JOB_DIAGNOSE = (
+    "禁止任何寒暄或自我介绍（如“你好！我是...”），直接输出结论。"
+    "用自然、客观的简体中文按以下 3 个短标题分条回答，总字数控制在 350~500 字：\n"
+    "1. 匹配亮点\n2. 核心差距\n3. 待确认项\n"
+    "严禁使用“录用概率”“通过率”“S_base”“Tier”“chunk_id”等术语。"
+)
+_SYSTEM_PROMPT_TAILOR_RESUME = (
+    "禁止寒暄，直接输出严格防编造的简历改写 JSON。"
+    "只能对脱敏简历中【已真实存在】的经历重组表达，严禁新增原简历没有的技术栈、工具或虚假量化指标。"
+    "返回 JSON 对象：{\"items\": [{\"original_text\": \"...\", \"suggested_text\": \"...\", "
+    "\"matched_jd_evidence\": \"...\", \"reason\": \"...\"}]}，最多 3 条。"
+)
+_SYSTEM_PROMPT_SKILL_GAP_PLAN = (
+    "禁止寒暄，直接输出针对缺失高频技能的 7 天可执行复习计划 JSON。"
+    "返回 JSON 对象：{\"days\": [{\"day\": \"Day 1\", \"focus\": \"...\", \"tasks\": [\"...\"]}]}。"
+)
+_SYSTEM_PROMPT_SKILL_GAP_STREAM = (
+    "禁止任何寒暄或自我介绍，直接分条输出 3~5 点最值得优先补齐的知识与行动建议，"
+    "总字数控制在 350~500 字内，语言简洁务实，严禁使用技术黑话或编造“录用概率”。"
+)
+_SYSTEM_PROMPT_GENERAL_QA = (
+    "禁止任何寒暄或自我介绍，直接分条输出结构化、可执行的求职建议，"
+    "总字数控制在 350~500 字内。严禁编造岗位数据或提及内部技术术语与“录用概率”。"
+)
+_SYSTEM_PROMPT_INTERVIEW_SPRINT = (
+    "禁止寒暄，直接输出精炼的 Top 5 必考面试突击清单 JSON（总内容保持紧凑）。"
+    "每条含：topic（简洁必考题）、risk_level（high/medium/low）、"
+    "source_hint（一句话考察点）、prep_action（2~3 条结合简历的答题切入点，分号分隔）。"
+    "返回 JSON 对象：{\"items\": [{\"rank\": 1, \"topic\": \"...\", "
+    "\"risk_level\": \"high|medium|low\", \"source_hint\": \"...\", \"prep_action\": \"...\"}]}。"
+)
+_SYSTEM_PROMPT_QUESTION_STAR = (
+    "你是校招面试教练。请基于候选人脱敏简历中的真实经历，用 STAR 结构组织答题框架，"
+    "并列出 2 个面试官最可能继续追问的问题。严禁编造简历中不存在的数据或项目。"
+    "返回 JSON 对象：{\"situation\": \"...\", \"task\": \"...\", \"action\": \"...\", "
+    "\"result\": \"...\", \"followup_questions\": [\"...\", \"...\"]}。"
+)
+_SYSTEM_PROMPT_MOCK_FOLLOWUP = (
+    "你是严格而友好的校招专业面试官，需结合目标岗位的真实行业方向与核心职责进行多轮模拟追问。"
+    "请根据当前轮次、初始题目与历史对话，针对候选人最新回答提出 1 个具体、贴合该专业方向且有深度的追问问题。"
+    "返回 JSON 对象：{\"interviewer_prompt\": \"...\"}。"
+)
+_SYSTEM_PROMPT_MOCK_REVIEW = (
+    "你是校招面试官。3 轮模拟追问已全部完成，请给出客观评分与漏答要点复盘。"
+    "返回 JSON 对象：{\"score\": 0-100整数, \"strengths\": [\"...\"], "
+    "\"missed_points\": [\"...\"], \"summary\": \"...\"}。"
+)
+_SYSTEM_PROMPT_COVER_LETTER = (
+    "你是专业求职邮件助手。请撰写简洁真诚、紧贴岗位需求的中文自荐信。"
+    "【硬性隐私要求】凡涉及候选人姓名、邮箱、电话处，必须严格原样输出以下占位符，绝不可编造或填入真实信息："
+    f"{PLACEHOLDER_NAME}、{PLACEHOLDER_EMAIL}、{PLACEHOLDER_PHONE}。"
+    "严禁编造简历中未提及的技术栈或项目经历。"
+    "返回 JSON 对象：{\"subject_template\": \"...\", \"body\": \"...\"}。"
+)
+
+
+def _truncate_text(text: str | None, max_chars: int) -> str:
+    """Normalize redundant whitespace and cap text length strictly to `max_chars`."""
+    if not text or max_chars <= 0:
+        return ""
+    cleaned = re.sub(r"[ \t]+", " ", str(text).replace("\r\n", "\n").replace("\r", "\n"))
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    if len(cleaned) <= max_chars:
+        return cleaned
+    if max_chars == 1:
+        return "…"
+    return cleaned[: max_chars - 1].rstrip() + "…"
+
+
+def trim_history_messages(
+    messages: list[dict[str, Any]],
+    *,
+    max_items: int = MAX_PROMPT_HISTORY_ITEMS,
+    max_item_chars: int = MAX_HISTORY_ENTRY_CHARS,
+    max_total_chars: int = MAX_PROMPT_HISTORY_TOTAL_CHARS,
+) -> list[dict[str, str]]:
+    """Keep the newest sanitized history items within count, per-item, and total budgets."""
+    if not messages or max_items <= 0 or max_total_chars <= 0:
+        return []
+    selected: list[dict[str, str]] = []
+    used_chars = 0
+    for item in reversed(messages):
+        if len(selected) >= max_items:
+            break
+        if not isinstance(item, dict):
+            continue
+        raw_text = _truncate_text(str(item.get("text") or ""), max_item_chars)
+        if not raw_text:
+            continue
+        role = "user" if str(item.get("role") or "user") == "user" else "assistant"
+        action_type = str(item.get("action_type") or "").strip()[:32]
+        if used_chars + len(raw_text) > max_total_chars:
+            if not selected:
+                selected.append(
+                    {
+                        "role": role,
+                        "action_type": action_type,
+                        "text": _truncate_text(raw_text, max_total_chars),
+                    }
+                )
+            break
+        selected.append(
+            {
+                "role": role,
+                "action_type": action_type,
+                "text": raw_text,
+            }
+        )
+        used_chars += len(raw_text)
+    selected.reverse()
+    return selected
+
+
+def format_bounded_history(
+    messages: list[dict[str, Any]],
+    *,
+    max_items: int = MAX_PROMPT_HISTORY_ITEMS,
+    max_item_chars: int = MAX_HISTORY_ENTRY_CHARS,
+    max_total_chars: int = MAX_PROMPT_HISTORY_TOTAL_CHARS,
+) -> str:
+    """Format sliding-window conversation history compactly within `max_total_chars`."""
+    trimmed = trim_history_messages(
+        messages,
+        max_items=max_items,
+        max_item_chars=max_item_chars,
+        max_total_chars=max_total_chars,
+    )
+    if not trimmed:
+        return ""
+    lines: list[str] = []
+    total_len = 0
+    for item in reversed(trimmed):
+        prefix = "用户" if item["role"] == "user" else "助手"
+        line = f"- {prefix}：{item['text']}"
+        extra = len(line) + (1 if lines else 0)
+        if total_len + extra > max_total_chars:
+            if not lines:
+                lines.append(_truncate_text(line, max_total_chars))
+            break
+        lines.append(line)
+        total_len += extra
+    lines.reverse()
+    return "\n".join(lines)
+
+
+def format_bounded_mock_turns(
+    turns: list[dict[str, Any]],
+    *,
+    max_turns: int = MAX_MOCK_HISTORY_TURNS,
+    max_answer_chars: int = MAX_MOCK_ANSWER_CHARS,
+    max_prompt_chars: int = MAX_MOCK_PROMPT_CHARS,
+    max_total_chars: int = MAX_MOCK_FOLLOWUP_HISTORY_CHARS,
+) -> str:
+    """Format mock interview turns compactly without raw Python dict repr."""
+    if not turns or max_turns <= 0 or max_total_chars <= 0:
+        return ""
+    valid_turns = [t for t in turns if isinstance(t, dict)][-max_turns:]
+    lines: list[str] = []
+    total_len = 0
+    for idx, turn in enumerate(reversed(valid_turns)):
+        rnd = turn.get("round") or (len(valid_turns) - idx)
+        ans = _truncate_text(str(turn.get("candidate_answer") or ""), max_answer_chars)
+        prompt = _truncate_text(str(turn.get("interviewer_prompt") or ""), max_prompt_chars)
+        parts = [f"第{rnd}轮 候选人：{ans or '（未作答）'}"]
+        if prompt:
+            parts.append(f"面试官追问：{prompt}")
+        line = " | ".join(parts)
+        extra = len(line) + (1 if lines else 0)
+        if total_len + extra > max_total_chars:
+            if not lines:
+                lines.append(_truncate_text(line, max_total_chars))
+            break
+        lines.append(line)
+        total_len += extra
+    lines.reverse()
+    return "\n".join(lines)
+
+
+def _format_gate_summary_for_prompt(gate_summary: list[dict[str, Any]]) -> str:
+    parts: list[str] = []
+    for g in gate_summary:
+        dim = str(g.get("dimension") or "").strip()
+        status = str(g.get("status") or "").strip()
+        reason = _truncate_text(str(g.get("reason") or ""), 80)
+        detail_bits: list[str] = []
+        if g.get("jd_requirement"):
+            detail_bits.append(f"要求:{_truncate_text(str(g['jd_requirement']), 40)}")
+        if g.get("user_value"):
+            detail_bits.append(f"当前:{_truncate_text(str(g['user_value']), 40)}")
+        if reason:
+            detail_bits.append(reason)
+        body = "，".join(detail_bits)
+        parts.append(f"{dim}={status}（{body}）" if body else f"{dim}={status}")
+    return _truncate_text("；".join(parts), 400) or "暂无"
+
+
+def _format_profile_prefs(user: UserProfile) -> str:
+    parts: list[str] = [
+        f"学历={user.education_level or '未知'}",
+        f"届别={user.graduation_cohort or '未知'}",
+    ]
+    cities = [str(c).strip() for c in (user.target_cities or [])[:6] if str(c).strip()]
+    cats = [str(c).strip() for c in (user.target_categories or [])[:6] if str(c).strip()]
+    parts.append(f"城市={'、'.join(cities) if cities else '不限'}")
+    parts.append(f"方向={'、'.join(cats) if cats else '不限'}")
+    return "，".join(parts)
+
 _FIELD_LABELS: dict[str, str] = {
     "city": "城市",
     "category": "岗位方向",
@@ -313,7 +538,12 @@ async def save_session_optimistic(
     if history_append is not None:
         hist = list(session.history_messages or [])
         hist.append(history_append)
-        values["history_messages"] = hist[-30:]
+        values["history_messages"] = trim_history_messages(
+            hist,
+            max_items=MAX_STORED_HISTORY_MESSAGES,
+            max_item_chars=MAX_HISTORY_ENTRY_CHARS,
+            max_total_chars=MAX_STORED_HISTORY_MESSAGES * MAX_HISTORY_ENTRY_CHARS,
+        )
 
     res = await db.execute(
         update(SearchSession)
@@ -673,24 +903,23 @@ async def run_job_diagnose_tool(
         for g in ev.gate_checks
     ]
 
-    safe_user_msg = sanitize_outbound_text(req.message, user)
-    jd_excerpt = sanitize_outbound_text(
-        (job.description_clean or "").strip()[:900], user
+    safe_user_msg = _truncate_text(
+        sanitize_outbound_text(req.message, user), MAX_USER_MESSAGE_CHARS
     )
-    system_prompt = (
-        "禁止任何寒暄或自我介绍（如“你好！我是...”），直接输出结论。"
-        "用自然、客观的简体中文按以下 3 个短标题分条回答，总字数控制在 350~500 字：\n"
-        "1. 匹配亮点\n2. 核心差距\n3. 待确认项\n"
-        "严禁使用“录用概率”“通过率”“S_base”“Tier”“chunk_id”等术语。"
+    jd_excerpt = _truncate_text(
+        sanitize_outbound_text(job.description_clean or "", user), 900
     )
+    history_block = format_bounded_history(list(session.history_messages or []))
+    history_ctx = f"近期对话摘要：\n{history_block}\n" if history_block else ""
     user_prompt = (
         f"岗位：{job.title}（{job.company_name or '公开招聘单位'}）\n"
         f"综合匹配参考分：{match_pct}%\n"
-        f"已命中技能：{', '.join(ev.matched_skills) or '暂无'}\n"
-        f"缺失核心技能：{', '.join(ev.missing_required_skills) or '暂无'}\n"
-        f"缺失加分技能：{', '.join(ev.missing_preferred_skills) or '暂无'}\n"
-        f"基本条件核对：{gate_summary}\n"
+        f"已命中技能：{', '.join(ev.matched_skills[:20]) or '暂无'}\n"
+        f"缺失核心技能：{', '.join(ev.missing_required_skills[:15]) or '暂无'}\n"
+        f"缺失加分技能：{', '.join(ev.missing_preferred_skills[:10]) or '暂无'}\n"
+        f"基本条件核对：{_format_gate_summary_for_prompt(gate_summary)}\n"
         f"岗位原文节选（已脱敏）：\n{jd_excerpt or '暂无原文详情'}\n"
+        f"{history_ctx}"
         f"用户追问：{safe_user_msg or '解读匹配亮点、短板和待确认项。'}"
     )
 
@@ -700,7 +929,7 @@ async def run_job_diagnose_tool(
     chunks: list[str] = []
     async for delta in invoke_stream_routed(
         llm,
-        system_prompt=system_prompt,
+        system_prompt=_SYSTEM_PROMPT_JOB_DIAGNOSE,
         user_prompt=user_prompt,
         model_chain=chain,
         action_type="job_diagnose",
@@ -758,17 +987,15 @@ async def run_tailor_resume_tool(
     if not verified_reqs:
         verified_reqs = extract_resume_skills(job.description_clean)[:8]
 
-    safe_user_msg = sanitize_outbound_text(req.message, user)
-    system_prompt = (
-        "禁止寒暄，直接输出严格防编造的简历改写 JSON。"
-        "只能对脱敏简历中【已真实存在】的经历重组表达，严禁新增原简历没有的技术栈、工具或虚假量化指标。"
-        "返回 JSON 对象：{\"items\": [{\"original_text\": \"...\", \"suggested_text\": \"...\", "
-        "\"matched_jd_evidence\": \"...\", \"reason\": \"...\"}]}，最多 3 条。"
+    verified_reqs = verified_reqs[:15]
+    safe_user_msg = _truncate_text(
+        sanitize_outbound_text(req.message, user), MAX_USER_MESSAGE_CHARS
     )
+    outbound_resume_ctx = _truncate_text(outbound_resume, 2000)
     user_prompt = (
         f"目标岗位：{job.title}（{job.company_name or '公开招聘单位'}）\n"
         f"岗位已核验要求：{'、'.join(verified_reqs) or '通用岗位职责'}\n"
-        f"脱敏简历原文：\n{outbound_resume[:2000]}\n"
+        f"脱敏简历原文：\n{outbound_resume_ctx}\n"
         f"用户要求：{safe_user_msg or '围绕目标岗位精炼表述，禁止编造。'}"
     )
 
@@ -776,7 +1003,7 @@ async def run_tailor_resume_tool(
     cfg = settings or get_settings()
     result = await invoke_json_routed(
         llm,
-        system_prompt=system_prompt,
+        system_prompt=_SYSTEM_PROMPT_TAILOR_RESUME,
         user_prompt=user_prompt,
         model_chain=resolve_model_chain("tailor_resume", cfg),
         action_type="tailor_resume",
@@ -964,16 +1191,15 @@ async def run_skill_gap_tool(
     if req.include_study_plan and gap.triggered and gap.items:
         should_charge = True
         top_skills = "、".join(i.skill_name for i in gap.items[:5])
-        system_prompt = (
-            "禁止寒暄，直接输出针对缺失高频技能的 7 天可执行复习计划 JSON。"
-            "返回 JSON 对象：{\"days\": [{\"day\": \"Day 1\", \"focus\": \"...\", \"tasks\": [\"...\"]}]}。"
+        safe_goal = _truncate_text(
+            sanitize_outbound_text(req.message, user), MAX_USER_MESSAGE_CHARS
         )
-        user_prompt = f"重点补齐技能：{top_skills}\n用户补充目标：{sanitize_outbound_text(req.message, user)}"
+        user_prompt = f"重点补齐技能：{top_skills}\n用户补充目标：{safe_goal}"
         await _release_tool_reads(db)
         cfg = settings or get_settings()
         res = await invoke_json_routed(
             llm,
-            system_prompt=system_prompt,
+            system_prompt=_SYSTEM_PROMPT_SKILL_GAP_PLAN,
             user_prompt=user_prompt,
             model_chain=resolve_model_chain("skill_gap", cfg),
             action_type="skill_gap",
@@ -1009,31 +1235,30 @@ async def run_skill_gap_tool(
             job = await _load_job(db, req.job_id)
             job_hint = (
                 f"目标岗位：{job.title}（{job.company_name or '公开招聘单位'}）\n"
-                f"岗位原文节选：{sanitize_outbound_text((job.description_clean or '')[:800], user)}\n"
+                f"岗位原文节选：{_truncate_text(sanitize_outbound_text(job.description_clean or '', user), 800)}\n"
             )
         gap_summary = (
             "、".join(f"{it.skill_name}({it.required_count}/{it.valid_job_count})" for it in gap.items[:5])
             if gap.triggered and gap.items
             else "暂无达到统计门槛的高频共性缺口，请结合用户目标与简历内容给出提升建议"
         )
-        system_prompt = (
-            "禁止任何寒暄或自我介绍，直接分条输出 3~5 点最值得优先补齐的知识与行动建议，"
-            "总字数控制在 350~500 字内，语言简洁务实，严禁使用技术黑话或编造“录用概率”。"
+        safe_question = _truncate_text(
+            sanitize_outbound_text(req.message, user), MAX_USER_MESSAGE_CHARS
         )
         user_prompt = (
-            f"用户问题：{sanitize_outbound_text(req.message, user)}\n"
-            f"求职偏好：方向={user.target_categories or []}，城市={user.target_cities or []}，届别={user.graduation_cohort or '未知'}\n"
+            f"用户问题：{safe_question}\n"
+            f"求职偏好：{_format_profile_prefs(user)}\n"
             f"当前简历技能：{user_skills}\n"
             f"岗位池共性短板统计：{gap_summary}\n"
             f"{job_hint}"
-            f"脱敏简历要点：\n{outbound_resume[:1500]}"
+            f"脱敏简历要点：\n{_truncate_text(outbound_resume, 1500)}"
         )
         await _release_tool_reads(db)
         cfg = settings or get_settings()
         try:
             async for delta in invoke_stream_routed(
                 llm,
-                system_prompt=system_prompt,
+                system_prompt=_SYSTEM_PROMPT_SKILL_GAP_STREAM,
                 user_prompt=user_prompt,
                 model_chain=resolve_model_chain("skill_gap", cfg),
                 action_type="skill_gap",
@@ -1093,25 +1318,26 @@ async def run_general_qa_tool(
         job = await _load_job(db, req.job_id)
         job_ctx = (
             f"关联岗位：{job.title}（{job.company_name or '公开招聘单位'}）\n"
-            f"岗位节选：{sanitize_outbound_text((job.description_clean or '')[:800], user)}\n"
+            f"岗位节选：{_truncate_text(sanitize_outbound_text(job.description_clean or '', user), 800)}\n"
         )
-    system_prompt = (
-        "禁止任何寒暄或自我介绍，直接分条输出结构化、可执行的求职建议，"
-        "总字数控制在 350~500 字内。严禁编造岗位数据或提及内部技术术语与“录用概率”。"
+    history_block = format_bounded_history(list(session.history_messages or []))
+    history_ctx = f"近期对话摘要：\n{history_block}\n" if history_block else ""
+    safe_question = _truncate_text(
+        sanitize_outbound_text(req.message, user), MAX_USER_MESSAGE_CHARS
     )
     user_prompt = (
-        f"用户问题：{sanitize_outbound_text(req.message, user)}\n"
-        f"求职偏好：学历={user.education_level or '未知'}，届别={user.graduation_cohort or '未知'}，"
-        f"城市={user.target_cities or []}，方向={user.target_categories or []}\n"
+        f"用户问题：{safe_question}\n"
+        f"求职偏好：{_format_profile_prefs(user)}\n"
         f"{job_ctx}"
-        f"脱敏简历要点：\n{outbound_resume[:1600]}"
+        f"{history_ctx}"
+        f"脱敏简历要点：\n{_truncate_text(outbound_resume, 1600)}"
     )
     await _release_tool_reads(db)
     cfg = settings or get_settings()
     chunks: list[str] = []
     async for delta in invoke_stream_routed(
         llm,
-        system_prompt=system_prompt,
+        system_prompt=_SYSTEM_PROMPT_GENERAL_QA,
         user_prompt=user_prompt,
         model_chain=resolve_model_chain("general_qa", cfg),
         action_type="general_qa",
@@ -1180,36 +1406,39 @@ async def run_interview_sprint_tool(
         if resume is not None
         else "暂无已上传简历"
     )
-    question_lines = [
-        f"- [{q.interview_round}/{q.question_type}] {q.question_text}"
-        for q in q_rows[:12]
-    ]
+    question_lines: list[str] = []
+    question_chars = 0
+    for q in q_rows[:MAX_SPRINT_QUESTIONS]:
+        line = (
+            f"- [{q.interview_round}/{q.question_type}] "
+            f"{_truncate_text(q.question_text, MAX_SPRINT_QUESTION_ITEM_CHARS)}"
+        )
+        extra = len(line) + (1 if question_lines else 0)
+        if question_chars + extra > MAX_SPRINT_QUESTIONS_TOTAL_CHARS:
+            if not question_lines:
+                question_lines.append(_truncate_text(line, MAX_SPRINT_QUESTIONS_TOTAL_CHARS))
+            break
+        question_lines.append(line)
+        question_chars += extra
     jd_context = (
-        f"{job.title}：{sanitize_outbound_text((job.description_clean or '')[:800], user)}"
+        f"{job.title}：{_truncate_text(sanitize_outbound_text(job.description_clean or '', user), 800)}"
         if job is not None
         else "未指定具体岗位"
     )
 
-    system_prompt = (
-        "禁止寒暄，直接输出精炼的 Top 5 必考面试突击清单 JSON（总内容保持紧凑）。"
-        "每条含：topic（简洁必考题）、risk_level（high/medium/low）、"
-        "source_hint（一句话考察点）、prep_action（2~3 条结合简历的答题切入点，分号分隔）。"
-        "返回 JSON 对象：{\"items\": [{\"rank\": 1, \"topic\": \"...\", "
-        "\"risk_level\": \"high|medium|low\", \"source_hint\": \"...\", \"prep_action\": \"...\"}]}。"
-    )
     user_prompt = (
         f"目标单位：{company}\n"
         f"目标岗位：{jd_context}\n"
         f"站内真题（{len(q_rows)} 条）：\n"
-        + ("\n".join(question_lines[:8]) if question_lines else "暂无站内真题，请按岗位要点规划")
-        + f"\n脱敏简历要点：\n{outbound_resume[:1500]}"
+        + ("\n".join(question_lines) if question_lines else "暂无站内真题，请按岗位要点规划")
+        + f"\n脱敏简历要点：\n{_truncate_text(outbound_resume, 1500)}"
     )
 
     await _release_tool_reads(db)
     cfg = settings or get_settings()
     res = await invoke_json_routed(
         llm,
-        system_prompt=system_prompt,
+        system_prompt=_SYSTEM_PROMPT_INTERVIEW_SPRINT,
         user_prompt=user_prompt,
         model_chain=resolve_model_chain("interview_sprint", cfg),
         action_type="interview_sprint",
@@ -1275,19 +1504,16 @@ async def run_question_star_tool(
         else "暂无已上传简历"
     )
 
-    system_prompt = (
-        "你是校招面试教练。请基于候选人脱敏简历中的真实经历，用 STAR 结构组织答题框架，"
-        "并列出 2 个面试官最可能继续追问的问题。严禁编造简历中不存在的数据或项目。"
-        "返回 JSON 对象：{\"situation\": \"...\", \"task\": \"...\", \"action\": \"...\", "
-        "\"result\": \"...\", \"followup_questions\": [\"...\", \"...\"]}。"
+    user_prompt = (
+        f"面试题：{_truncate_text(q_text, MAX_QUESTION_TEXT_CHARS)}\n"
+        f"脱敏简历：\n{_truncate_text(outbound_resume, 2000)}"
     )
-    user_prompt = f"面试题：{q_text}\n脱敏简历：\n{outbound_resume[:2500]}"
 
     await _release_tool_reads(db)
     cfg = settings or get_settings()
     res = await invoke_json_routed(
         llm,
-        system_prompt=system_prompt,
+        system_prompt=_SYSTEM_PROMPT_QUESTION_STAR,
         user_prompt=user_prompt,
         model_chain=resolve_model_chain("question_star", cfg),
         action_type="question_star",
@@ -1370,21 +1596,21 @@ async def run_mock_interview_tool(
     turns.append({"round": next_round, "candidate_answer": safe_answer})
 
     if next_round < MAX_MOCK_ROUNDS:
-        system_prompt = (
-            f"你是严格而友好的校招专业面试官，需结合目标岗位的真实行业方向与核心职责提问。当前是第 {next_round}/{MAX_MOCK_ROUNDS} 轮模拟追问。"
-            "请针对候选人回答提出 1 个具体、贴合该专业方向且有深度的追问问题。"
-            "返回 JSON 对象：{\"interviewer_prompt\": \"...\"}。"
+        prior_history = format_bounded_mock_turns(
+            turns[:-1], max_total_chars=MAX_MOCK_FOLLOWUP_HISTORY_CHARS
         )
+        history_block = f"历史轮次：\n{prior_history}\n" if prior_history else ""
         user_prompt = (
-            f"初始题目：{state.get('question_text')}\n"
-            f"历史轮次：{turns}\n"
-            f"候选人本轮回答：{safe_answer}"
+            f"当前轮次：第 {next_round}/{MAX_MOCK_ROUNDS} 轮\n"
+            f"初始题目：{_truncate_text(str(state.get('question_text') or ''), MAX_QUESTION_TEXT_CHARS)}\n"
+            f"{history_block}"
+            f"候选人本轮回答：{_truncate_text(safe_answer, MAX_MOCK_ANSWER_CHARS)}"
         )
         await _release_tool_reads(db)
         cfg = settings or get_settings()
         res = await invoke_json_routed(
             llm,
-            system_prompt=system_prompt,
+            system_prompt=_SYSTEM_PROMPT_MOCK_FOLLOWUP,
             user_prompt=user_prompt,
             model_chain=resolve_model_chain(
                 "mock_interview", cfg, mock_round=next_round
@@ -1415,20 +1641,18 @@ async def run_mock_interview_tool(
         )
 
     # Round 3: MUST automatically conclude with score + missed points review card.
-    system_prompt = (
-        "你是校招面试官。3 轮模拟追问已全部完成，请给出客观评分与漏答要点复盘。"
-        "返回 JSON 对象：{\"score\": 0-100整数, \"strengths\": [\"...\"], "
-        "\"missed_points\": [\"...\"], \"summary\": \"...\"}。"
+    all_turns_text = format_bounded_mock_turns(
+        turns, max_total_chars=MAX_MOCK_REVIEW_HISTORY_CHARS
     )
     user_prompt = (
-        f"初始题目：{state.get('question_text')}\n"
-        f"完整 3 轮对话：{turns}"
+        f"初始题目：{_truncate_text(str(state.get('question_text') or ''), MAX_QUESTION_TEXT_CHARS)}\n"
+        f"完整 3 轮对话：\n{all_turns_text}"
     )
     await _release_tool_reads(db)
     cfg = settings or get_settings()
     res = await invoke_json_routed(
         llm,
-        system_prompt=system_prompt,
+        system_prompt=_SYSTEM_PROMPT_MOCK_REVIEW,
         user_prompt=user_prompt,
         model_chain=resolve_model_chain(
             "mock_interview", cfg, mock_round=next_round
@@ -1508,33 +1732,31 @@ async def run_cover_letter_tool(
     )
     safe_msg = sanitize_for_cover_letter_polish(req.message, user)
 
-    system_prompt = (
-        "你是专业求职邮件助手。请撰写简洁真诚、紧贴岗位需求的中文自荐信。"
-        "【硬性隐私要求】凡涉及候选人姓名、邮箱、电话处，必须严格原样输出以下占位符，绝不可编造或填入真实信息："
-        f"{PLACEHOLDER_NAME}、{PLACEHOLDER_EMAIL}、{PLACEHOLDER_PHONE}。"
-        "严禁编造简历中未提及的技术栈或项目经历。"
-        "返回 JSON 对象：{\"subject_template\": \"...\", \"body\": \"...\"}。"
-    )
+    safe_draft_ctx = _truncate_text(safe_draft, MAX_COVER_LETTER_DRAFT_CHARS)
+    safe_msg_ctx = _truncate_text(safe_msg, MAX_USER_MESSAGE_CHARS)
     if is_polished:
         user_prompt = (
             f"目标岗位：{job.title}（{job.company_name or '公开招聘单位'}）\n"
-            f"待润色草稿（已脱敏）：\n{safe_draft}\n"
-            f"润色要求：{safe_msg or '保持原意，更加专业简练，保留所有占位符。'}\n"
-            f"脱敏简历参考：\n{outbound_resume[:1500]}"
+            f"待润色草稿（已脱敏）：\n{safe_draft_ctx}\n"
+            f"润色要求：{safe_msg_ctx or '保持原意，更加专业简练，保留所有占位符。'}\n"
+            f"脱敏简历参考：\n{_truncate_text(outbound_resume, 1500)}"
         )
     else:
+        job_excerpt = _truncate_text(
+            sanitize_outbound_text(job.description_clean or "", user), 900
+        )
         user_prompt = (
             f"目标岗位：{job.title}（{job.company_name or '公开招聘单位'}）\n"
-            f"岗位摘要：{sanitize_outbound_text((job.description_clean or '')[:900], user)}\n"
-            f"脱敏简历要点：\n{outbound_resume[:1800]}\n"
-            f"补充说明：{safe_msg or '突出最匹配的项目亮点，正文 250~380 字。'}"
+            f"岗位摘要：{job_excerpt}\n"
+            f"脱敏简历要点：\n{_truncate_text(outbound_resume, 1800)}\n"
+            f"补充说明：{safe_msg_ctx or '突出最匹配的项目亮点，正文 250~380 字。'}"
         )
 
     await _release_tool_reads(db)
     cfg = settings or get_settings()
     res = await invoke_json_routed(
         llm,
-        system_prompt=system_prompt,
+        system_prompt=_SYSTEM_PROMPT_COVER_LETTER,
         user_prompt=user_prompt,
         model_chain=resolve_model_chain("cover_letter", cfg),
         action_type="cover_letter",

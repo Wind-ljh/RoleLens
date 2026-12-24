@@ -84,7 +84,7 @@ class OpenAICompatibleLLMProvider:
         json_schema: dict[str, Any],
     ) -> LLMCallResult:
         t0 = time.perf_counter()
-        schema_hint = json.dumps(json_schema, ensure_ascii=False)
+        schema_hint = json.dumps(json_schema, ensure_ascii=False, sort_keys=True)
         resp = self._client.chat.completions.create(
             model=self.model,
             temperature=self.temperature,
@@ -236,6 +236,24 @@ def build_jd_extraction_graph(
         {"canonical": s["canonical"], "aliases": s.get("aliases", [])}
         for s in taxonomy.get("skills", [])
     ]
+    categories_json = json.dumps(categories_compact, ensure_ascii=False, sort_keys=True)
+    skills_json = json.dumps(skills_compact, ensure_ascii=False, sort_keys=True)
+    user_prompt_template = prompt_cfg["user_prompt_template"]
+    taxonomy_in_user = (
+        "{categories_json}" in user_prompt_template
+        or "{skills_json}" in user_prompt_template
+    )
+    compiled_system_prompt = (
+        prompt_cfg["system_prompt"]
+        if taxonomy_in_user
+        else (
+            f"{prompt_cfg['system_prompt']}\n\n"
+            f"参考全专业岗位类别词表（请选择最贴近的 category code；若均不适用可填 general_management 或 null）：\n"
+            f"{categories_json}\n\n"
+            f"参考全专业标准技能与证书词典（原文出现其他专业技能、工具或证书也可据实抽取）：\n"
+            f"{skills_json}"
+        )
+    )
 
     def prepare_prompt_node(state: ExtractionState) -> ExtractionState:
         chunks = state["chunks"]
@@ -243,14 +261,14 @@ def build_jd_extraction_graph(
             f"[{c['chunk_id']}] {_escape_untrusted_delimiters(c['text'])}"
             for c in chunks
         ]
-        user_prompt = prompt_cfg["user_prompt_template"].format(
-            categories_json=json.dumps(categories_compact, ensure_ascii=False),
-            skills_json=json.dumps(skills_compact, ensure_ascii=False),
-            formatted_chunks="\n".join(formatted_lines),
-        )
+        format_kwargs: dict[str, str] = {"formatted_chunks": "\n".join(formatted_lines)}
+        if taxonomy_in_user:
+            format_kwargs["categories_json"] = categories_json
+            format_kwargs["skills_json"] = skills_json
+        user_prompt = user_prompt_template.format(**format_kwargs)
         return {
             "prompt_version": prompt_cfg.get("prompt_version", "unknown"),
-            "system_prompt": prompt_cfg["system_prompt"],
+            "system_prompt": compiled_system_prompt,
             "user_prompt": user_prompt,
             "attempts": 0,
             "retry_count": 0,
