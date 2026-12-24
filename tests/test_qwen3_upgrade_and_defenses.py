@@ -76,6 +76,65 @@ def test_pool_budget_evicts_whole_results_and_accounts_for_replacement(monkeypat
     assert len(cache) == 1
 
 
+def test_rec_result_cache_enforces_entry_single_pool_and_total_job_caps() -> None:
+    from backend.app.services.rec_cache import (
+        CachedRecommendationPool,
+        REC_CACHE_MAX_ENTRIES,
+        REC_CACHE_MAX_JOBS_PER_ENTRY,
+        REC_CACHE_MAX_TOTAL_JOBS,
+        get_rec_result_cache,
+        recommendation_pool_weight,
+    )
+
+    default_cache = get_rec_result_cache()
+    assert default_cache.maxsize == REC_CACHE_MAX_TOTAL_JOBS
+    assert default_cache.max_entries == REC_CACHE_MAX_ENTRIES
+    assert default_cache.max_item_weight == REC_CACHE_MAX_JOBS_PER_ENTRY
+
+    def _make_pool(n_primary: int, n_gated: int = 0) -> CachedRecommendationPool:
+        return CachedRecommendationPool(
+            primary_items=list(range(n_primary)),
+            gated_out_items=list(range(n_gated)),
+            reranker_used=False,
+            reranker_fallback=False,
+            fallback_notice=None,
+        )
+
+    cache = BoundedTTLCache[CachedRecommendationPool](
+        maxsize=10,
+        ttl_seconds=60.0,
+        weight=recommendation_pool_weight,
+        max_entries=3,
+        max_item_weight=6,
+    )
+
+    # 1. Query count cap (`max_entries=3`) evicts oldest query even when total weight (4) <= 10
+    for idx in range(4):
+        cache.set(f"q{idx}", _make_pool(1))
+    assert len(cache) == 3
+    assert cache.total_weight == 3
+    assert cache.get("q0") is None
+    assert cache.get("q1") is not None
+
+    # 2. Single-query job cap (`max_item_weight=6 < maxsize=10`) skips oversized pool
+    # without evicting existing entries, and invalidates stale value if key existed
+    cache.set("oversized", _make_pool(5, 2))  # weight=7 > 6
+    assert cache.get("oversized") is None
+    assert len(cache) == 3
+    cache.set("q1", _make_pool(4, 3))  # weight=7 > 6 -> drops stale q1 without touching q2/q3
+    assert cache.get("q1") is None
+    assert cache.get("q2") is not None and cache.get("q3") is not None
+    assert cache.total_weight == 2
+
+    # 3. Total job cap (`maxsize=10`) evicts LRU whole pools when cumulative jobs exceed 10
+    cache.set("big_a", _make_pool(4, 2))  # weight=6 -> total=8 (q2=1, q3=1, big_a=6)
+    assert cache.total_weight == 8
+    cache.set("big_b", _make_pool(5))  # 8 + 5 = 13 > 10 -> evicts LRU q2(1), q3(1), big_a(6)
+    assert cache.get("big_b") is not None
+    assert cache.get("big_a") is None
+    assert cache.total_weight == 5
+
+
 class _AsyncSqliteAdapter:
     def __init__(self, sync_session: Session) -> None:
         self._sync = sync_session

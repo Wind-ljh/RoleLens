@@ -11,7 +11,7 @@ async def _omit_cookies(request: httpx.Request) -> None:
 
 def get_http_client() -> httpx.AsyncClient:
     global _client
-    if _client is None:
+    if _client is None or _client.is_closed:
         _client = httpx.AsyncClient(event_hooks={"request": [_omit_cookies]})
     return _client
 

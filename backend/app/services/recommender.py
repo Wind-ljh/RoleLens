@@ -1339,8 +1339,14 @@ class RecommendationService:
     ) -> RecommendationResponse:
         t_total_0 = time.perf_counter()
         settings = get_settings()
-        active_embedding_model = str(
-            getattr(self.embedding_provider, "model", None) or settings.embedding_model
+        has_loaded_resume_embeddings = "embeddings" not in inspect(resume).unloaded
+        vectors_enabled = self.embedding_provider is not None or (
+            has_loaded_resume_embeddings and bool(resume.embeddings)
+        )
+        active_embedding_model = (
+            str(getattr(self.embedding_provider, "model", None) or settings.embedding_model)
+            if vectors_enabled
+            else "none"
         )
         active_reranker_model = (
             str(getattr(self.safe_reranker.provider, "model", None) or settings.reranker_model)
@@ -1511,44 +1517,50 @@ class RecommendationService:
                 index = self.bm25_manager.current_index
 
             # Layer 1 cache: resolve 1024-d resume query vector strictly within active_embedding_model space
-            qvec_cache = get_query_vector_cache()
-            qvec_key = (resume_key, active_embedding_model)
-            query_vec: np.ndarray | None = qvec_cache.get(qvec_key)
-            if query_vec is None:
-                if "embeddings" not in inspect(resume).unloaded:
-                    stored_vec = next(
-                        (e.embedding for e in resume.embeddings if e.model_name == active_embedding_model),
-                        None,
-                    )
-                else:
-                    stored_vec = (
-                        await self.db.execute(
-                            select(ResumeEmbedding.embedding).where(
-                                ResumeEmbedding.resume_id == resume.id,
-                                ResumeEmbedding.model_name == active_embedding_model,
-                            ).limit(1)
+            query_vec: np.ndarray | None = None
+            if vectors_enabled:
+                qvec_cache = get_query_vector_cache()
+                qvec_key = (resume_key, active_embedding_model)
+                query_vec = qvec_cache.get(qvec_key)
+                if query_vec is None:
+                    if has_loaded_resume_embeddings:
+                        stored_vec = next(
+                            (
+                                e.embedding
+                                for e in resume.embeddings
+                                if e.model_name == active_embedding_model
+                            ),
+                            None,
                         )
-                    ).scalar_one_or_none()
-                if stored_vec is not None:
-                    query_vec = _parse_vector(stored_vec)
-                    if query_vec is not None:
-                        qvec_cache.set(qvec_key, query_vec)
-                elif self.embedding_provider is not None and query_text:
-                    raw_vec = await embed_single_text(
-                        self.embedding_provider, query_text, as_query=True
-                    )
-                    query_vec = _parse_vector(raw_vec)
-                    if query_vec is not None:
-                        qvec_cache.set(qvec_key, query_vec)
-                        self.db.add(
-                            ResumeEmbedding(
-                                resume_id=resume.id,
-                                chunk_id="outbound_summary",
-                                section_type="outbound",
-                                model_name=active_embedding_model,
-                                embedding=list(raw_vec),
+                    else:
+                        stored_vec = (
+                            await self.db.execute(
+                                select(ResumeEmbedding.embedding).where(
+                                    ResumeEmbedding.resume_id == resume.id,
+                                    ResumeEmbedding.model_name == active_embedding_model,
+                                ).limit(1)
                             )
+                        ).scalar_one_or_none()
+                    if stored_vec is not None:
+                        query_vec = _parse_vector(stored_vec)
+                        if query_vec is not None:
+                            qvec_cache.set(qvec_key, query_vec)
+                    elif self.embedding_provider is not None and query_text:
+                        raw_vec = await embed_single_text(
+                            self.embedding_provider, query_text, as_query=True
                         )
+                        query_vec = _parse_vector(raw_vec)
+                        if query_vec is not None:
+                            qvec_cache.set(qvec_key, query_vec)
+                            self.db.add(
+                                ResumeEmbedding(
+                                    resume_id=resume.id,
+                                    chunk_id="outbound_summary",
+                                    section_type="outbound",
+                                    model_name=active_embedding_model,
+                                    embedding=list(raw_vec),
+                                )
+                            )
 
             # Lightweight dense similarity (zero JobEmbedding ORM hydration)
             dense_rows = []

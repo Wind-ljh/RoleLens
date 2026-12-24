@@ -18,20 +18,36 @@ T = TypeVar("T")
 
 
 class BoundedTTLCache(Generic[T]):
-    """Thread-safe bounded LRU + TTL cache (no external dependencies)."""
+    """Thread-safe bounded LRU + TTL cache with optional entry & item/total weight caps."""
 
     def __init__(
-        self, *, maxsize: int = 512, ttl_seconds: float = 1800.0,
+        self,
+        *,
+        maxsize: int = 512,
+        ttl_seconds: float = 1800.0,
         weight: Callable[[T], int] = lambda _: 1,
+        max_entries: int | None = None,
+        max_item_weight: int | None = None,
     ) -> None:
         self.maxsize = max(1, maxsize)
         self.ttl_seconds = max(1.0, ttl_seconds)
         self._weight = weight
+        self.max_entries = max(1, max_entries) if max_entries is not None else None
+        self.max_item_weight = (
+            min(self.maxsize, max(1, max_item_weight))
+            if max_item_weight is not None
+            else self.maxsize
+        )
         self._size = 0
         self._store: OrderedDict[Any, tuple[float, T, int]] = OrderedDict()
         self._lock = threading.Lock()
         self.hits = 0
         self.misses = 0
+
+    @property
+    def total_weight(self) -> int:
+        with self._lock:
+            return self._size
 
     def get(self, key: Any) -> T | None:
         now = time.monotonic()
@@ -51,17 +67,30 @@ class BoundedTTLCache(Generic[T]):
             return val
 
     def set(self, key: Any, value: T) -> None:
+        item_weight = max(0, int(self._weight(value)))
         expires_at = time.monotonic() + self.ttl_seconds
         with self._lock:
-            if key in self._store:
-                self._store.move_to_end(key)
-            self._store[key] = (expires_at, value)
-            while len(self._store) > self.maxsize:
-                self._store.popitem(last=False)
+            if item_weight > self.max_item_weight:
+                old = self._store.pop(key, None)
+                if old is not None:
+                    self._size -= old[2]
+                return
+            old = self._store.pop(key, None)
+            if old is not None:
+                self._size -= old[2]
+            self._store[key] = (expires_at, value, item_weight)
+            self._size += item_weight
+            while self._store and (
+                self._size > self.maxsize
+                or (self.max_entries is not None and len(self._store) > self.max_entries)
+            ):
+                _, (_, _, evicted_weight) = self._store.popitem(last=False)
+                self._size -= evicted_weight
 
     def clear(self) -> None:
         with self._lock:
             self._store.clear()
+            self._size = 0
 
     def __len__(self) -> int:
         with self._lock:
@@ -148,11 +177,26 @@ class AsyncSingleFlight:
         self._slots.clear()
 
 
+# 2C2G memory budget for cached recommendation pools (~40 MB worst-case ceiling):
+# simultaneously bounds distinct cached queries, single-query pool size, and total cached jobs.
+REC_CACHE_MAX_ENTRIES = 128
+REC_CACHE_MAX_JOBS_PER_ENTRY = 3_000
+REC_CACHE_MAX_TOTAL_JOBS = 20_000
+
+
+def recommendation_pool_weight(pool: CachedRecommendationPool) -> int:
+    return max(1, len(pool.primary_items) + len(pool.gated_out_items))
+
+
 _query_vector_cache: BoundedTTLCache[np.ndarray] = BoundedTTLCache(
     maxsize=512, ttl_seconds=3600.0
 )
 _rec_result_cache: BoundedTTLCache[CachedRecommendationPool] = BoundedTTLCache(
-    maxsize=512, ttl_seconds=1800.0
+    maxsize=REC_CACHE_MAX_TOTAL_JOBS,
+    ttl_seconds=1800.0,
+    weight=recommendation_pool_weight,
+    max_entries=REC_CACHE_MAX_ENTRIES,
+    max_item_weight=REC_CACHE_MAX_JOBS_PER_ENTRY,
 )
 _job_inferred_skills_cache: BoundedTTLCache[tuple[str, ...]] = BoundedTTLCache(
     maxsize=5000, ttl_seconds=3600.0
