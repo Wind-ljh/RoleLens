@@ -77,16 +77,20 @@ export function OnboardingFlow({
     profile?.target_categories?.length ? profile.target_categories : [],
   );
   const [customCategory, setCustomCategory] = useState("");
-  const [jobTypes, setJobTypes] = useState<string[]>(
-    profile?.target_job_types?.length ? profile.target_job_types : ["intern", "remote"],
-  );
+  const initialJobTypes = profile?.target_job_types?.length
+    ? profile.target_job_types
+    : ["intern", "remote"];
+  const [jobTypes, setJobTypes] = useState<string[]>(initialJobTypes);
+  const isInternSelected = jobTypes.includes("intern");
   const [cities, setCities] = useState<string[]>(
     profile?.target_cities?.length ? profile.target_cities : ["重庆", "成都"],
   );
   const [customCity, setCustomCity] = useState("");
   const [educationLevel, setEducationLevel] = useState(profile?.education_level ?? "本科");
   const [graduationCohort, setGraduationCohort] = useState(profile?.graduation_cohort ?? "2027");
-  const [availableMonths, setAvailableMonths] = useState<number>(profile?.available_months ?? 3);
+  const [availableMonths, setAvailableMonths] = useState<number | null>(
+    initialJobTypes.includes("intern") ? (profile?.available_months ?? 3) : null,
+  );
   const [savingPrefs, setSavingPrefs] = useState(false);
 
   // Step 2 upload state (file upload OR mobile-friendly pasted text)
@@ -108,6 +112,18 @@ export function OnboardingFlow({
     setter: (next: string[]) => void,
   ) => {
     setter(list.includes(value) ? list.filter((i) => i !== value) : [...list, value]);
+  };
+
+  const toggleJobType = (value: string) => {
+    const next = jobTypes.includes(value)
+      ? jobTypes.filter((item) => item !== value)
+      : [...jobTypes, value];
+    setJobTypes(next);
+    if (!next.includes("intern")) {
+      setAvailableMonths(null);
+    } else if (availableMonths === null) {
+      setAvailableMonths(3);
+    }
   };
 
   const addCustomTag = (
@@ -145,7 +161,7 @@ export function OnboardingFlow({
         target_categories: categories,
         target_job_types: jobTypes,
         target_cities: cities,
-        available_months: availableMonths,
+        available_months: isInternSelected ? (availableMonths ?? 3) : null,
       });
       onProfileUpdated(updated);
     } catch {
@@ -238,7 +254,7 @@ export function OnboardingFlow({
           target_categories: categories,
           target_job_types: jobTypes,
           target_cities: cities,
-          available_months: availableMonths,
+          available_months: isInternSelected ? (availableMonths ?? 3) : null,
         });
         onProfileUpdated(updatedProfile);
       } catch {
@@ -410,7 +426,7 @@ export function OnboardingFlow({
                           <button
                             key={opt.value}
                             type="button"
-                            onClick={() => toggleItem(jobTypes, opt.value, setJobTypes)}
+                            onClick={() => toggleJobType(opt.value)}
                             className={cn(
                               "h-11 px-3.5 rounded-lg border flex items-center gap-2.5 text-xs transition-all active:scale-[0.98]",
                               active
@@ -480,7 +496,12 @@ export function OnboardingFlow({
                     <label className="text-xs font-semibold text-slate-800">
                       学历与毕业届别（用于自动核对基本条件）
                     </label>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div
+                      className={cn(
+                        "grid grid-cols-1 gap-2.5",
+                        isInternSelected ? "sm:grid-cols-3" : "sm:grid-cols-2",
+                      )}
+                    >
                       <select
                         value={educationLevel}
                         onChange={(e) => setEducationLevel(e.target.value)}
@@ -505,18 +526,20 @@ export function OnboardingFlow({
                           </option>
                         ))}
                       </select>
-                      <select
-                        value={String(availableMonths)}
-                        onChange={(e) => setAvailableMonths(Number(e.target.value))}
-                        aria-label="可实习月数"
-                        className="h-11 sm:h-10 px-3 rounded-lg border border-hairline bg-[#F7F8FA] text-base md:text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-mint-500/40"
-                      >
-                        {MONTHS_OPTIONS.map((m) => (
-                          <option key={m} value={String(m)}>
-                            可实习 {m} 个月
-                          </option>
-                        ))}
-                      </select>
+                      {isInternSelected && (
+                        <select
+                          value={String(availableMonths ?? 3)}
+                          onChange={(e) => setAvailableMonths(Number(e.target.value))}
+                          aria-label="可实习月数"
+                          className="h-11 sm:h-10 px-3 rounded-lg border border-hairline bg-[#F7F8FA] text-base md:text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-mint-500/40"
+                        >
+                          {MONTHS_OPTIONS.map((m) => (
+                            <option key={m} value={String(m)}>
+                              可实习 {m} 个月
+                            </option>
+                          ))}
+                        </select>
+                      )}
                     </div>
                   </div>
                 </div>
