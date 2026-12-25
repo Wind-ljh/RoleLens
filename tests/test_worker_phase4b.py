@@ -30,6 +30,7 @@ from worker.pipelines.quality import compute_freshness_shanghai, compute_quality
 from worker.run_batch import (
     MockEmbeddingProvider,
     MockLLMProvider,
+    OpenAICompatibleEmbeddingProvider,
     main as run_batch_main,
     process_raw_payload,
 )
@@ -426,3 +427,68 @@ def test_worker_run_batch_full_offline_mock_pipeline(
     assert summary["skipped_no_text_count"] == 1
     assert summary["batches"][0]["signature_self_verified"] is True
     assert all(0.0 <= q <= 1.0 for q in summary["quality_scores"])
+
+
+def test_worker_openai_embedding_provider_sends_dimensions_for_qwen3_8b() -> None:
+    seen_payloads: list[dict[str, Any]] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        seen_payloads.append(body)
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"index": i, "embedding": [0.01] * 1024}
+                    for i in range(len(body["input"]))
+                ],
+                "usage": {"prompt_tokens": 10, "total_tokens": 10},
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(_handler)) as http:
+        provider = OpenAICompatibleEmbeddingProvider(
+            api_key="test-key",
+            base_url="https://api.siliconflow.cn/v1",
+            model="Qwen/Qwen3-Embedding-8B",
+            expected_dim=1024,
+            http_client=http,
+        )
+        vecs = provider.embed_texts(["Python 后端工程师岗位 JD"])
+
+    assert len(vecs) == 1
+    assert len(vecs[0]) == 1024
+    assert seen_payloads[0]["model"] == "Qwen/Qwen3-Embedding-8B"
+    assert seen_payloads[0]["dimensions"] == 1024
+    assert not seen_payloads[0]["input"][0].startswith("Instruct: ")
+
+
+def test_worker_openai_embedding_provider_omits_dimensions_for_bge_m3_and_rejects_mismatch() -> None:
+    seen_payloads: list[dict[str, Any]] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        seen_payloads.append(body)
+        dim = 1024 if len(seen_payloads) == 1 else 4096
+        return httpx.Response(
+            200,
+            json={
+                "data": [{"index": 0, "embedding": [0.02] * dim}],
+                "usage": {"prompt_tokens": 5, "total_tokens": 5},
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(_handler)) as http:
+        provider = OpenAICompatibleEmbeddingProvider(
+            api_key="test-key",
+            base_url="https://api.siliconflow.cn/v1",
+            model="BAAI/bge-m3",
+            expected_dim=1024,
+            http_client=http,
+        )
+        vecs = provider.embed_texts(["软件开发实习"])
+        assert len(vecs) == 1 and len(vecs[0]) == 1024
+        assert "dimensions" not in seen_payloads[0]
+
+        with pytest.raises(ValueError, match="4096"):
+            provider.embed_texts(["维度不匹配校验"])

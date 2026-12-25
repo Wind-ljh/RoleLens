@@ -36,8 +36,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from openai import OpenAI
-
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -53,6 +51,10 @@ from backend.app.schemas.ingest import (  # noqa: E402
     IngestEmbeddingItem,
     IngestJobRecord,
     IngestSkillItem,
+)
+from backend.app.services.embedding_client import (  # noqa: E402
+    UnifiedEmbeddingClient,
+    build_model_spec,
 )
 from backend.app.services.retriever import EmbeddingProvider  # noqa: E402
 from worker.extractors.jd_extractor import (  # noqa: E402
@@ -91,32 +93,44 @@ DEFAULT_SKILL_TAXONOMY = REPO_ROOT / "config" / "skill_taxonomy.json"
 
 
 class OpenAICompatibleEmbeddingProvider:
-    """External OpenAI-compatible 1024-d Embedding client (`BAAI/bge-m3` / `Pro/BAAI/bge-m3`)."""
+    """External OpenAI-compatible 1024-d Embedding client aligned with UnifiedEmbeddingClient.
+
+    Explicitly sends `dimensions` (e.g. 1024) for models that require it such as
+    `Qwen/Qwen3-Embedding-8B`, omits it for fixed-dim models like `BAAI/bge-m3`,
+    and strictly forbids silent truncation via `DimensionMismatchError`.
+    """
 
     def __init__(
         self,
         *,
         api_key: str,
         base_url: str,
-        model: str = "BAAI/bge-m3",
+        model: str = "Qwen/Qwen3-Embedding-8B",
         expected_dim: int = 1024,
         timeout: float = 30.0,
+        http_client: Any | None = None,
     ) -> None:
         self.model = model
         self.expected_dim = expected_dim
-        self._client = OpenAI(api_key=api_key, base_url=base_url, timeout=timeout)
+        spec = build_model_spec(model)
+        self.send_dimensions = spec.send_dimensions
+        self._client = UnifiedEmbeddingClient(
+            api_key=api_key,
+            base_url=base_url,
+            model=spec.model_name,
+            expected_dim=expected_dim,
+            send_dimensions=spec.send_dimensions,
+            query_instruction=spec.query_instruction,
+            timeout_seconds=timeout,
+            max_retries=2,
+            retry_base_seconds=0.5,
+            http_client=http_client,
+        )
 
     def embed_texts(self, texts: Sequence[str]) -> list[list[float]]:
         if not texts:
             return []
-        resp = self._client.embeddings.create(model=self.model, input=list(texts))
-        vectors = [list(item.embedding) for item in resp.data]
-        for vec in vectors:
-            if len(vec) != self.expected_dim:
-                raise ValueError(
-                    f"Embedding model {self.model} returned {len(vec)} dims, expected {self.expected_dim}"
-                )
-        return vectors
+        return self._client.embed_texts(texts)
 
 
 class MockEmbeddingProvider:

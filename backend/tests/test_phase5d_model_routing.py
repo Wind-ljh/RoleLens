@@ -375,3 +375,84 @@ def test_full_chain_failure_emits_error_and_charges_zero_quota() -> None:
     finally:
         app.dependency_overrides.clear()
         engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_copilot_stream_sends_include_usage_and_logs_cached_tokens(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    seen_payloads: list[dict[str, Any]] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen_payloads.append(json.loads(request.content.decode("utf-8")))
+        sse_body = (
+            'data: {"choices":[{"delta":{"content":"你好，"}}]}\n\n'
+            'data: {"choices":[{"delta":{"content":"匹配度较高"}}]}\n\n'
+            'data: {"choices":[],"usage":{"prompt_tokens":1200,"completion_tokens":80,"prompt_tokens_details":{"cached_tokens":1024}}}\n\n'
+            "data: [DONE]\n\n"
+        )
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=sse_body.encode("utf-8"),
+        )
+
+    llm = OpenAICompatibleCopilotLLM(
+        _make_settings(),
+        transport=httpx.MockTransport(handle),
+    )
+    caplog.set_level(logging.INFO, logger="jobpilot.copilot.llm")
+
+    chunks = [
+        delta
+        async for delta in llm.stream_text(
+            system_prompt="sys",
+            user_prompt="user",
+            model_chain=["qwen3.7-plus"],
+            action_type="general_qa",
+        )
+    ]
+
+    assert "".join(chunks) == "你好，匹配度较高"
+    assert seen_payloads[0]["stream_options"] == {"include_usage": True}
+    assert (
+        "prompt_tokens=1200 completion_tokens=80 cached_tokens=1024" in caplog.text
+    )
+
+
+@pytest.mark.asyncio
+async def test_copilot_stream_tolerates_missing_usage_chunk(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        del request
+        sse_body = (
+            'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n'
+            "data: [DONE]\n\n"
+        )
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=sse_body.encode("utf-8"),
+        )
+
+    llm = OpenAICompatibleCopilotLLM(
+        _make_settings(),
+        transport=httpx.MockTransport(handle),
+    )
+    caplog.set_level(logging.INFO, logger="jobpilot.copilot.llm")
+
+    chunks = [
+        delta
+        async for delta in llm.stream_text(
+            system_prompt="sys",
+            user_prompt="user",
+            model_chain=["qwen3.7-plus"],
+            action_type="general_qa",
+        )
+    ]
+
+    assert "".join(chunks) == "ok"
+    assert (
+        "prompt_tokens=None completion_tokens=None cached_tokens=None" in caplog.text
+    )

@@ -196,11 +196,51 @@ def build_chat_payload(
     }
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
+    if stream:
+        payload["stream_options"] = {"include_usage": True}
     if max_tokens is not None and max_tokens > 0:
         payload["max_tokens"] = max_tokens
     if is_qwen_model(model):
         payload["enable_thinking"] = False
     return payload
+
+
+def _safe_int(value: Any) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value
+    return None
+
+
+def _extract_usage_metrics(obj: Any) -> dict[str, int]:
+    """Defensively extract prompt/completion/cached token counts from OpenAI-compatible payloads."""
+    if not isinstance(obj, dict):
+        return {}
+    usage = obj.get("usage")
+    if not isinstance(usage, dict):
+        return {}
+
+    metrics: dict[str, int] = {}
+    prompt_tokens = _safe_int(usage.get("prompt_tokens"))
+    if prompt_tokens is not None:
+        metrics["prompt_tokens"] = prompt_tokens
+
+    completion_tokens = _safe_int(usage.get("completion_tokens"))
+    if completion_tokens is not None:
+        metrics["completion_tokens"] = completion_tokens
+
+    cached_tokens: int | None = None
+    prompt_details = usage.get("prompt_tokens_details")
+    if isinstance(prompt_details, dict):
+        cached_tokens = _safe_int(prompt_details.get("cached_tokens"))
+    if cached_tokens is None:
+        cached_tokens = _safe_int(usage.get("cached_tokens"))
+    if cached_tokens is None:
+        cached_tokens = _safe_int(usage.get("prompt_cache_hit_tokens"))
+    if cached_tokens is not None:
+        metrics["cached_tokens"] = cached_tokens
+    return metrics
 
 
 def _sanitize_error_detail(raw_text: str, api_key: str) -> str:
@@ -381,6 +421,7 @@ class OpenAICompatibleCopilotLLM:
         t0 = time.perf_counter()
         ttft_ms: int | None = None
         parts: list[str] = []
+        usage_stats: dict[str, int] = {}
 
         try:
             async with self._client() as client:
@@ -409,6 +450,10 @@ class OpenAICompatibleCopilotLLM:
                                 break
                             try:
                                 chunk = json.loads(raw)
+                            except (TypeError, ValueError):
+                                continue
+                            usage_stats.update(_extract_usage_metrics(chunk))
+                            try:
                                 delta = (
                                     chunk["choices"][0]
                                     .get("delta", {})
@@ -425,6 +470,7 @@ class OpenAICompatibleCopilotLLM:
                         raw_body = (await resp.aread()).decode("utf-8", errors="ignore")
                         try:
                             data = json.loads(raw_body)
+                            usage_stats.update(_extract_usage_metrics(data))
                             content = str(data["choices"][0]["message"]["content"])
                         except (KeyError, IndexError, TypeError, ValueError) as exc:
                             # Some proxies stream SSE without setting text/event-stream
@@ -437,6 +483,10 @@ class OpenAICompatibleCopilotLLM:
                                         break
                                     try:
                                         chunk = json.loads(raw)
+                                    except (TypeError, ValueError):
+                                        continue
+                                    usage_stats.update(_extract_usage_metrics(chunk))
+                                    try:
                                         delta = (
                                             chunk["choices"][0]
                                             .get("delta", {})
@@ -481,12 +531,15 @@ class OpenAICompatibleCopilotLLM:
         if ttft_ms is None:
             ttft_ms = total_ms
         logger.info(
-            "Copilot JSON complete: action_type=%s model=%s fallback_used=%s ttft_ms=%d total_ms=%d",
+            "Copilot JSON complete: action_type=%s model=%s fallback_used=%s ttft_ms=%d total_ms=%d prompt_tokens=%s completion_tokens=%s cached_tokens=%s",
             action_type,
             model,
             fallback_used,
             ttft_ms,
             total_ms,
+            usage_stats.get("prompt_tokens"),
+            usage_stats.get("completion_tokens"),
+            usage_stats.get("cached_tokens"),
         )
         return _extract_json_object(str(content), model=model)
 
@@ -571,6 +624,7 @@ class OpenAICompatibleCopilotLLM:
             emitted_any = False
             t0 = time.perf_counter()
             ttft_ms: int | None = None
+            usage_stats: dict[str, int] = {}
             payload = build_chat_payload(
                 model=model,
                 system_prompt=system_prompt,
@@ -606,6 +660,10 @@ class OpenAICompatibleCopilotLLM:
                                 break
                             try:
                                 chunk = json.loads(raw)
+                            except (TypeError, ValueError):
+                                continue
+                            usage_stats.update(_extract_usage_metrics(chunk))
+                            try:
                                 delta = (
                                     chunk["choices"][0]
                                     .get("delta", {})
@@ -620,12 +678,15 @@ class OpenAICompatibleCopilotLLM:
                                 yield str(delta)
                 total_ms = int((time.perf_counter() - t0) * 1000)
                 logger.info(
-                    "Copilot stream complete: action_type=%s model=%s fallback_used=%s ttft_ms=%d total_ms=%d",
+                    "Copilot stream complete: action_type=%s model=%s fallback_used=%s ttft_ms=%d total_ms=%d prompt_tokens=%s completion_tokens=%s cached_tokens=%s",
                     act,
                     model,
                     (idx > 0),
                     ttft_ms if ttft_ms is not None else total_ms,
                     total_ms,
+                    usage_stats.get("prompt_tokens"),
+                    usage_stats.get("completion_tokens"),
+                    usage_stats.get("cached_tokens"),
                 )
                 return
             except CopilotLLMAuthError as exc:

@@ -52,6 +52,20 @@ jobpilot/
 └── README.md
 ```
 
+## 2C2G 线上实测性能基准（Benchmark）
+
+在阿里云杭州 **2C2G ECS**（Ubuntu 24.04.5 LTS，1.7 GiB 物理内存 + 4.0 GiB Swap，`Nginx` + 单 Worker `FastAPI` + `PostgreSQL 16 + pgvector`）完成首轮真实数据入库（5 大官方/公开渠道共 **45 条真实岗位**、**100% 1024 维 `Qwen/Qwen3-Embedding-8B` 向量**、**44 道校招精选面试真题**）后，经公网 HTTP 链路（含客户端 RTT）实测结果如下：
+
+| 评测维度 | 关键指标 / 场景 | 实测结果 |
+| :--- | :--- | :--- |
+| **容器与整机内存水位** | `nginx` / `backend` / `postgres` 常驻内存 | 3.1 MiB / 313–329 MiB / 106–108 MiB（合计 **422–440 MiB**；整机可用 **> 900 MiB**，Swap 稳定 81 MiB） |
+| **核心只读接口延迟**（各 15 次） | `GET /api/jobs?page=1&page_size=20` | P50 **105.70 ms** / P95 **171.17 ms** |
+| | `GET /api/meta/waterline` | P50 **97.76 ms** / P95 **138.38 ms** |
+| | `GET /api/companies/interviews/overview` | P50 **193.15 ms** / P95 **310.71 ms** |
+| **混合检索与推荐缓存**（`rec_cache`） | 冷启动（含 `Qwen3-Reranker-8B` 重排 2007 ms，无降级） | 服务端 **2373 ms** / 端到端 **2505.58 ms** |
+| | 命中 `rec_cache`（3 次均值） | 服务端 **1 ms**（降幅 **99.96%**）/ 端到端 **212.74 ms**（加速 **11.78×**） |
+| **Copilot 流式对话**（连续 3 轮 SSE） | 首字延迟 TTFT / 端到端总耗时（均值） | TTFT **1.42 s**（1.40 s–1.45 s）/ 端到端 **5.30 s** |
+
 ## 快速开始（本地隔离开发环境）
 
 ```powershell
