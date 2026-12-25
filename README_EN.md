@@ -1,7 +1,7 @@
 <p align="center">
-  <img src="frontend/public/logo-mark.png" alt="RoleLens Logo" height="58" />
+  <img src="https://github.com/user-attachments/assets/31038275-88c1-4a37-85c8-a493c906eef5" alt="RoleLens Logo" height="58" />
   &nbsp;&nbsp;
-  <img src="frontend/public/brand-wordmark.png" alt="职镜" height="44" />
+  <img src="https://github.com/user-attachments/assets/b0cde9d1-52d1-4d3a-81e9-05874730a4ed" alt="职镜" height="44" />
 </p>
 
 <h1 align="center">RoleLens (职镜)</h1>
@@ -29,7 +29,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/demo.gif" alt="RoleLens end-to-end demo" width="900" />
+  <img src="https://github.com/user-attachments/assets/cafb88f8-48a4-43fc-9c0b-6eed46a6cb6e" alt="RoleLens end-to-end demo" width="900" />
 </p>
 
 ---
@@ -40,17 +40,17 @@
   <tr>
     <td width="33%" align="center">
       <strong>Hybrid Search &amp; Explainable Matching</strong><br /><br />
-      <img src="docs/assets/screenshot-recommend.png" alt="Job recommendations and match evidence drawer" width="100%" /><br />
+      <img src="https://github.com/user-attachments/assets/59efb57f-615b-4aac-b183-356d84991641" alt="Job recommendations and match evidence drawer" width="100%" /><br />
       <sub>3-dimension score breakdown, eligibility gates, and verbatim JD evidence highlights</sub>
     </td>
     <td width="33%" align="center">
       <strong>Streaming AI Copilot</strong><br /><br />
-      <img src="docs/assets/screenshot-copilot.png" alt="Streaming AI Copilot drawer" width="100%" /><br />
+      <img src="https://github.com/user-attachments/assets/61f1dce8-163c-4bb9-8fe0-f4daf05186f8" alt="Streaming AI Copilot drawer" width="100%" /><br />
       <sub>Real-time SSE diagnostics, resume tailoring, skill-gap analysis, and cover letters</sub>
     </td>
     <td width="33%" align="center">
       <strong>Curated Campus Interview Bank</strong><br /><br />
-      <img src="docs/assets/screenshot-interviews.png" alt="Company interview question bank" width="100%" /><br />
+      <img src="https://github.com/user-attachments/assets/a3b36648-f4d1-4e0b-bae2-2407956846ac" alt="Company interview question bank" width="100%" /><br />
       <sub>44 curated real questions across 10 leading tech companies &amp; 3-round mock interviews</sub>
     </td>
   </tr>

@@ -1,7 +1,7 @@
 <p align="center">
-  <img src="frontend/public/logo-mark.png" alt="职镜 RoleLens Logo" height="58" />
+  <img src="https://github.com/user-attachments/assets/31038275-88c1-4a37-85c8-a493c906eef5" alt="职镜 RoleLens Logo" height="58" />
   &nbsp;&nbsp;
-  <img src="frontend/public/brand-wordmark.png" alt="职镜" height="44" />
+  <img src="https://github.com/user-attachments/assets/b0cde9d1-52d1-4d3a-81e9-05874730a4ed" alt="职镜" height="44" />
 </p>
 
 <h1 align="center">职镜 RoleLens</h1>
@@ -29,7 +29,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/demo.gif" alt="职镜 RoleLens 核心流程演示" width="900" />
+  <img src="https://github.com/user-attachments/assets/cafb88f8-48a4-43fc-9c0b-6eed46a6cb6e" alt="职镜 RoleLens 核心流程演示" width="900" />
 </p>
 
 ---
@@ -40,17 +40,17 @@
   <tr>
     <td width="33%" align="center">
       <strong>混合检索与可解释匹配</strong><br /><br />
-      <img src="docs/assets/screenshot-recommend.png" alt="岗位推荐与原文匹配依据" width="100%" /><br />
+      <img src="https://github.com/user-attachments/assets/59efb57f-615b-4aac-b183-356d84991641" alt="岗位推荐与原文匹配依据" width="100%" /><br />
       <sub>三维评分拆解、硬性条件三态核对与 JD 原文证据高亮</sub>
     </td>
     <td width="33%" align="center">
       <strong>AI Copilot 流式副驾驶</strong><br /><br />
-      <img src="docs/assets/screenshot-copilot.png" alt="AI Copilot 流式对话界面" width="100%" /><br />
+      <img src="https://github.com/user-attachments/assets/61f1dce8-163c-4bb9-8fe0-f4daf05186f8" alt="AI Copilot 流式对话界面" width="100%" /><br />
       <sub>SSE 流式诊断、定向改写、共性短板分析与自荐信生成</sub>
     </td>
     <td width="33%" align="center">
       <strong>真实大厂校招面试题库</strong><br /><br />
-      <img src="docs/assets/screenshot-interviews.png" alt="真实大厂面试题库" width="100%" /><br />
+      <img src="https://github.com/user-attachments/assets/a3b36648-f4d1-4e0b-bae2-2407956846ac" alt="真实大厂面试题库" width="100%" /><br />
       <sub>覆盖 10 家头部企业 44 道精选真题与 3 轮模拟追问</sub>
     </td>
   </tr>
