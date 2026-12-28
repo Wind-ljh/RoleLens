@@ -72,23 +72,27 @@
 }
 
 .match-card-strong {
-  background: linear-gradient(135deg, #0a3440 0%, #06242e 52%, #041920 100%);
+  background:
+    radial-gradient(circle at 22% 14%, rgba(0, 240, 168, 0.34) 0%, transparent 58%),
+    linear-gradient(135deg, #0e6b56 0%, #0a4d40 52%, #06362e 100%);
 }
 
 .match-card-high {
-  background: linear-gradient(135deg, #0a3440 0%, #06242e 58%, #041920 100%);
+  background:
+    radial-gradient(circle at 22% 14%, rgba(45, 212, 191, 0.22) 0%, transparent 56%),
+    linear-gradient(135deg, #0d554b 0%, #083d38 54%, #052a28 100%);
 }
 
 .match-card-good {
-  background: linear-gradient(135deg, #0a3440 0%, #06242e 62%, #041920 100%);
+  background: linear-gradient(135deg, #0e4249 0%, #093037 56%, #052026 100%);
 }
 
 .match-card-fair {
-  background: linear-gradient(135deg, #123642 0%, #082832 58%, #041920 100%);
+  background: linear-gradient(135deg, #16303b 0%, #0f232c 58%, #09171e 100%);
 }
 
 .match-card-low {
-  background: linear-gradient(135deg, #243f46 0%, #17323a 58%, #0a2229 100%);
+  background: linear-gradient(135deg, #1e2730 0%, #141b22 58%, #0d1218 100%);
 }
 
 /* Evidence highlights inside JD原文 */

@@ -10,6 +10,9 @@ interface TierStyle {
   label: string;
   gradStart: string;
   gradEnd: string;
+  ringBorderClass: string;
+  labelClass: string;
+  ringGlowFilter?: string;
 }
 
 function getTierStyle(score: number): TierStyle {
@@ -17,8 +20,12 @@ function getTierStyle(score: number): TierStyle {
     return {
       bgClass: "match-card-strong",
       label: "强烈匹配",
-      gradStart: "#00F0A8",
-      gradEnd: "#2DD4BF",
+      gradStart: "#6EFFD2",
+      gradEnd: "#00E599",
+      ringBorderClass:
+        "ring-[#00F0A8]/55 shadow-[0_8px_24px_rgba(0,229,153,0.22)]",
+      labelClass: "text-[#D8FFF0]",
+      ringGlowFilter: "drop-shadow(0 0 6px rgba(0, 229, 153, 0.55))",
     };
   }
   if (score >= 0.75) {
@@ -26,7 +33,11 @@ function getTierStyle(score: number): TierStyle {
       bgClass: "match-card-high",
       label: "高度匹配",
       gradStart: "#67E8F9",
-      gradEnd: "#2DD4BF",
+      gradEnd: "#00E599",
+      ringBorderClass:
+        "ring-[#2DD4BF]/40 shadow-[0_6px_18px_rgba(13,85,75,0.22)]",
+      labelClass: "text-emerald-50",
+      ringGlowFilter: "drop-shadow(0 0 4px rgba(45, 212, 191, 0.35))",
     };
   }
   if (score >= 0.62) {
@@ -35,6 +46,8 @@ function getTierStyle(score: number): TierStyle {
       label: "良好匹配",
       gradStart: "#38BDF8",
       gradEnd: "#2DD4BF",
+      ringBorderClass: "ring-[#38BDF8]/28",
+      labelClass: "text-sky-50",
     };
   }
   if (score >= 0.45) {
@@ -43,21 +56,27 @@ function getTierStyle(score: number): TierStyle {
       label: "基础匹配",
       gradStart: "#94A3B8",
       gradEnd: "#34D399",
+      ringBorderClass: "ring-white/15",
+      labelClass: "text-slate-100",
     };
   }
   if (score >= 0.30) {
     return {
       bgClass: "match-card-low",
       label: "低匹配",
-      gradStart: "#94A3B8",
-      gradEnd: "#CBD5E1",
+      gradStart: "#64748B",
+      gradEnd: "#94A3B8",
+      ringBorderClass: "ring-white/10",
+      labelClass: "text-slate-300",
     };
   }
   return {
     bgClass: "match-card-low",
     label: "方向不符",
-    gradStart: "#64748B",
-    gradEnd: "#94A3B8",
+    gradStart: "#475569",
+    gradEnd: "#64748B",
+    ringBorderClass: "ring-white/10",
+    labelClass: "text-slate-400",
   };
 }
 
@@ -162,6 +181,7 @@ export function MatchScoreRing({
         animate={{ strokeDashoffset: targetOffset }}
         transition={{ duration: reduced ? 0 : 0.72, ease: EASE_OUT_EXPO }}
         transform={`rotate(-90 ${center} ${center})`}
+        style={tier.ringGlowFilter ? { filter: tier.ringGlowFilter } : undefined}
       />
       <text
         x={center}
@@ -183,7 +203,8 @@ export function MatchScoreRing({
       <div
         className={cn(
           tier.bgClass,
-          "rounded-2xl ring-1 ring-inset ring-[#2EE6B8]/20 p-5 text-white flex flex-col gap-3.5",
+          "rounded-2xl ring-1 ring-inset p-5 text-white flex flex-col gap-3.5",
+          tier.ringBorderClass,
           className,
         )}
       >
@@ -191,7 +212,9 @@ export function MatchScoreRing({
           {ringSvg}
           <div className="flex flex-col gap-1.5 min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-lg font-semibold text-white">{tier.label}</span>
+              <span className={cn("text-lg font-semibold", tier.labelClass)}>
+                {tier.label}
+              </span>
               <span
                 className={cn(
                   "px-2 py-0.5 rounded-full text-[11px] font-medium border",
@@ -230,13 +253,16 @@ export function MatchScoreRing({
       onClick={onClick}
       className={cn(
         tier.bgClass,
-        "w-[184px] shrink-0 rounded-2xl ring-1 ring-inset ring-[#2EE6B8]/20 p-4 text-white flex flex-col items-center justify-between text-center transition-transform duration-150 hover:brightness-110 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mint-500",
+        "w-[184px] shrink-0 rounded-2xl ring-1 ring-inset p-4 text-white flex flex-col items-center justify-between text-center transition-transform duration-150 hover:brightness-110 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mint-500",
+        tier.ringBorderClass,
         className,
       )}
     >
       <div className="flex flex-col items-center gap-1.5 pt-1">
         {ringSvg}
-        <span className="text-xs font-semibold text-white">{tier.label}</span>
+        <span className={cn("text-xs font-semibold", tier.labelClass)}>
+          {tier.label}
+        </span>
       </div>
       <div className="w-full pt-2.5 border-t border-white/15 flex flex-col gap-1 text-[11px]">
         <span className={statusLine.cls}>{statusLine.text}</span>
