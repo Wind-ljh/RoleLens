@@ -20,24 +20,24 @@ function getTierStyle(score: number): TierStyle {
     return {
       bgClass: "match-card-strong",
       label: "强烈匹配",
-      gradStart: "#6EFFD2",
-      gradEnd: "#00E599",
+      gradStart: "#22D3EE",
+      gradEnd: "#34D399",
       ringBorderClass:
         "ring-[#00F0A8]/55 shadow-[0_8px_24px_rgba(0,229,153,0.22)]",
-      labelClass: "text-[#D8FFF0]",
-      ringGlowFilter: "drop-shadow(0 0 6px rgba(0, 229, 153, 0.55))",
+      labelClass: "text-white",
+      ringGlowFilter: "drop-shadow(0 0 4px rgba(52, 211, 153, 0.45))",
     };
   }
   if (score >= 0.75) {
     return {
       bgClass: "match-card-high",
       label: "高度匹配",
-      gradStart: "#67E8F9",
-      gradEnd: "#00E599",
+      gradStart: "#22D3EE",
+      gradEnd: "#22D3EE",
       ringBorderClass:
         "ring-[#2DD4BF]/40 shadow-[0_6px_18px_rgba(13,85,75,0.22)]",
-      labelClass: "text-emerald-50",
-      ringGlowFilter: "drop-shadow(0 0 4px rgba(45, 212, 191, 0.35))",
+      labelClass: "text-white",
+      ringGlowFilter: "drop-shadow(0 0 3px rgba(34, 211, 238, 0.35))",
     };
   }
   if (score >= 0.62) {
@@ -45,19 +45,19 @@ function getTierStyle(score: number): TierStyle {
       bgClass: "match-card-good",
       label: "良好匹配",
       gradStart: "#38BDF8",
-      gradEnd: "#2DD4BF",
+      gradEnd: "#22D3EE",
       ringBorderClass: "ring-[#38BDF8]/28",
-      labelClass: "text-sky-50",
+      labelClass: "text-white",
     };
   }
   if (score >= 0.45) {
     return {
       bgClass: "match-card-fair",
       label: "基础匹配",
-      gradStart: "#94A3B8",
-      gradEnd: "#34D399",
+      gradStart: "#22D3EE",
+      gradEnd: "#2DD4BF",
       ringBorderClass: "ring-white/15",
-      labelClass: "text-slate-100",
+      labelClass: "text-white",
     };
   }
   if (score >= 0.30) {
@@ -67,7 +67,7 @@ function getTierStyle(score: number): TierStyle {
       gradStart: "#64748B",
       gradEnd: "#94A3B8",
       ringBorderClass: "ring-white/10",
-      labelClass: "text-slate-300",
+      labelClass: "text-slate-200",
     };
   }
   return {
@@ -76,7 +76,7 @@ function getTierStyle(score: number): TierStyle {
     gradStart: "#475569",
     gradEnd: "#64748B",
     ringBorderClass: "ring-white/10",
-    labelClass: "text-slate-400",
+    labelClass: "text-slate-300",
   };
 }
 
@@ -165,7 +165,7 @@ export function MatchScoreRing({
         cy={center}
         r={radius}
         fill="none"
-        stroke="rgba(255,255,255,0.14)"
+        stroke="rgba(255,255,255,0.12)"
         strokeWidth={strokeWidth}
       />
       <motion.circle
@@ -260,7 +260,7 @@ export function MatchScoreRing({
     >
       <div className="flex flex-col items-center gap-1.5 pt-1">
         {ringSvg}
-        <span className={cn("text-xs font-semibold", tier.labelClass)}>
+        <span className={cn("text-sm font-bold tracking-wide", tier.labelClass)}>
           {tier.label}
         </span>
       </div>
